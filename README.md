@@ -1,19 +1,45 @@
-# Q-SHAP: Feature-Specific $R^2$ Values for Tree Ensembles
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figs/qshap-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figs/qshap-logo.png">
+    <img src="https://raw.githubusercontent.com/catstats/Q-SHAP/master/figs/qshap-logo.png" width="146" alt="Q-SHAP">
+  </picture>
+</h1>
 
-[![PyPI](https://img.shields.io/pypi/v/qshap)](https://pypi.org/project/qshap/)
-[![Downloads](https://static.pepy.tech/badge/qshap)](https://pepy.tech/project/qshap)
+<p align="center"><strong>Feature-specific R² for tree ensembles in Python</strong></p>
 
-This package is used to compute feature-specific $R^2$ values, following Shapley decomposition of the total $R^2$, for tree ensembles in polynomial time based on the [paper](https://arxiv.org/abs/2407.03515).
+<p align="center">
+  <a href="https://pypi.org/project/qshap/"><img src="https://img.shields.io/pypi/v/qshap" alt="PyPI version"></a>
+  <a href="https://pepy.tech/project/qshap"><img src="https://static.pepy.tech/badge/qshap" alt="Total PyPI downloads"></a>
+  <a href="https://github.com/catstats/Q-SHAP/actions/workflows/python-compat.yml"><img src="https://github.com/catstats/Q-SHAP/actions/workflows/python-compat.yml/badge.svg" alt="Python compatibility checks"></a>
+  <a href="https://github.com/catstats/Q-SHAP/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-GPL%20v2-6254bf" alt="License: GPL v2"></a>
+  <a href="https://arxiv.org/abs/2608.24104v2"><img src="https://img.shields.io/badge/arXiv-software%20paper-b02071" alt="Software paper on arXiv"></a>
+</p>
 
-This version supports **XGBoost**, **LightGBM**, **CatBoost**, **scikit-learn Decision Tree**, and **scikit-learn GBDT** regression models. Please check [Q-SHAP Tutorial](https://github.com/catstats/Q-SHAP/blob/master/Q-SHAP%20Tutorial.ipynb) for more details using Q-SHAP.
+<p align="center"><a href="#installation">Install</a> · <a href="#quick-start-with-xgboost">Quick start</a> · <a href="https://github.com/catstats/Q-SHAP/blob/master/docs/api.rst">API</a> · <a href="https://github.com/catstats/Q-SHAP/blob/master/Q-SHAP%20Tutorial.ipynb">Tutorial</a> · <a href="#citation">Cite</a> · <a href="https://github.com/catstats/Q-SHAP_R">R package</a></p>
+
+Q-SHAP uses an exact, polynomial-time Shapley decomposition to measure how much each feature contributes to a tree ensemble’s R².
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figs/california-rsq-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figs/california-rsq.png">
+    <img src="https://raw.githubusercontent.com/catstats/Q-SHAP/master/figs/california-rsq.png" width="840" alt="California housing. Model R² is 0.765 for the fitted XGBoost model. Median income contributes 0.466 and ocean proximity contributes 0.115.">
+  </picture>
+</p>
+
+In the California housing example, median income and ocean proximity together account for **76% of the fitted model’s R²**. [See the case study](https://arxiv.org/html/2608.24104v2)
+
+The Python package supports **XGBoost**, **LightGBM**, **CatBoost**, and scikit-learn decision tree and gradient boosting regressors.
 
 ## Installation
-
-### From PyPI (recommended)
 
 ```sh
 python -m pip install qshap
 ```
+
+<details>
+<summary>Model extras and Python version compatibility</summary>
 
 Install the model libraries you need with optional extras:
 
@@ -37,7 +63,10 @@ for source-build requirements. On Python 3.15, the `[catboost]` and `[all]`
 extras can trigger a substantial CatBoost source build. To install only
 XGBoost and LightGBM, use `python -m pip install "qshap[xgboost,lightgbm]"`.
 
-### From local sources
+</details>
+
+<details>
+<summary>Install from local source</summary>
 
 From the Python package source directory:
 
@@ -61,40 +90,21 @@ Q-SHAP uses a compiled C++ backend for the core second-order tree calculation
 when available. To force the original numba implementation for comparison or
 debugging, pass `backend="numba"` to `gazer.loss()` or `gazer.rsq()`.
 
-## Documentation and source builds
-
-The [full public API](https://github.com/catstats/Q-SHAP/blob/master/docs/api.rst), [installation guide](https://github.com/catstats/Q-SHAP/blob/master/docs/installation.rst),
-[quick start](https://github.com/catstats/Q-SHAP/blob/master/docs/quickstart.rst),
-and [worked examples](https://github.com/catstats/Q-SHAP/blob/master/docs/examples/index.rst) are provided as Sphinx sources. Build
-them with `python -m pip install ".[docs]"` followed by
-`python -m sphinx -W --keep-going -b html docs docs/_build/html`.
-
-Source builds require a C++17 compiler and matching Python development
-headers. On Ubuntu 26.04, `python3-dev` targets the distribution's default
-Python, so it cannot fix a separately installed Python 3.12's missing
-`Python.h`. Follow the interpreter-specific instructions in the installation
-guide.
-
-For parallel scripts, put execution under `if __name__ == "__main__":`.
-The progress bar counts completed chunks and is displayed before workers
-start. Startup/import/compilation can delay the first completed chunk;
-small workloads may run faster with the default `ncore=1`.
-
-## Imports
-
-Use the import that matches the model backend you fit:
-
-```python
-import numpy as np
-from qshap import gazer, vis
-
-# Pick one or more model libraries:
-import xgboost as xgb
-import lightgbm as lgb
-import catboost as cb
-```
+</details>
 
 ## Quick Start with XGBoost
+
+Given a fitted XGBoost regressor `model`, its feature matrix `X`, and observed outcomes `y`, compute and plot the feature contributions.
+
+```python
+from qshap import gazer, vis
+
+contributions = gazer(model).rsq(X, y)
+vis.rsq(contributions)
+```
+
+<details>
+<summary>Run the full Boston housing example</summary>
 
 ```python
 from ISLP import load_data
@@ -156,6 +166,15 @@ vis.heatmap(
 )
 ```
 
+<p align="center">
+  <img width="500" alt="Feature-specific R² for the Boston housing XGBoost model" src="https://raw.githubusercontent.com/catstats/Q-SHAP/master/figs/boston_housing.png" />
+</p>
+
+</details>
+
+<details>
+<summary>Use the Boston housing data with LightGBM or CatBoost</summary>
+
 The same `gazer(model).rsq(x, y)` call works for LightGBM:
 
 ```python
@@ -199,11 +218,62 @@ and `nan_mode` routing are preserved. Models containing categorical
 (`OnlineCtr`) splits are rejected explicitly because those splits cannot be
 represented as raw input-column thresholds.
 
-<p align="center">
-  <img width="500" src="https://raw.githubusercontent.com/catstats/Q-SHAP/master/figs/boston_housing.png" />
-</p>
+</details>
+
+## Documentation and source builds
+
+The [full public API](https://github.com/catstats/Q-SHAP/blob/master/docs/api.rst), [installation guide](https://github.com/catstats/Q-SHAP/blob/master/docs/installation.rst),
+[quick start](https://github.com/catstats/Q-SHAP/blob/master/docs/quickstart.rst),
+and [worked examples](https://github.com/catstats/Q-SHAP/blob/master/docs/examples/index.rst) are provided as Sphinx sources. Build
+them with `python -m pip install ".[docs]"` followed by
+`python -m sphinx -W --keep-going -b html docs docs/_build/html`.
+
+Source builds require a C++17 compiler and matching Python development
+headers. On Ubuntu 26.04, `python3-dev` targets the distribution's default
+Python, so it cannot fix a separately installed Python 3.12's missing
+`Python.h`. Follow the interpreter-specific instructions in the installation
+guide.
+
+For parallel scripts, put execution under `if __name__ == "__main__":`.
+The progress bar counts completed chunks and is displayed before workers
+start. Startup/import/compilation can delay the first completed chunk;
+small workloads may run faster with the default `ncore=1`.
+
+<details>
+<summary>Model-specific imports</summary>
+
+Use the import that matches the model backend you fit:
+
+```python
+import numpy as np
+from qshap import gazer, vis
+
+# Pick one or more model libraries:
+import xgboost as xgb
+import lightgbm as lgb
+import catboost as cb
+```
+
+</details>
 
 ## Citation
+
+**Software paper**
+
+```bibtex
+@misc{jiang2026qshap,
+  author        = {Jiang, Zhongli and Zhang, Min and Zhang, Dabao},
+  title         = {{qshap}: Fast Shapley Decomposition of {$R^2$} for Gradient-Boosted Trees},
+  year          = {2026},
+  eprint        = {2608.24104},
+  archivePrefix = {arXiv},
+  primaryClass  = {stat.ML},
+  doi           = {10.48550/arXiv.2608.24104},
+  url           = {https://arxiv.org/abs/2608.24104v2}
+}
+```
+
+**Method paper**
 
 ```bibtex
 @inproceedings{10.5555/3762387.3762469,
@@ -219,6 +289,8 @@ series = {UAI '25}
 ```
 
 ## Reference
+
+- Jiang, Z., Zhang, M., & Zhang, D. (2026). qshap: Fast Shapley Decomposition of R² for Gradient-Boosted Trees. [arXiv:2608.24104v2](https://arxiv.org/abs/2608.24104v2).
 - Jiang, Z., Zhang, M., & Zhang, D. (2025). Fast calculation of feature contributions in boosting trees. *Proceedings of the 41st Conference on Uncertainty in Artificial Intelligence (UAI)*, 82:1859 - 1875
 
 ## Container Images
