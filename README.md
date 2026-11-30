@@ -10,10 +10,13 @@
 
 <p align="center">
   <a href="https://pypi.org/project/qshap/"><img src="https://img.shields.io/pypi/v/qshap" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/qshap/#meta"><img src="https://img.shields.io/pypi/pyversions/qshap" alt="Supported Python versions"></a>
   <a href="https://pepy.tech/project/qshap"><img src="https://static.pepy.tech/badge/qshap" alt="Total PyPI downloads"></a>
   <a href="https://github.com/catstats/Q-SHAP/actions/workflows/python-compat.yml"><img src="https://github.com/catstats/Q-SHAP/actions/workflows/python-compat.yml/badge.svg" alt="Python compatibility checks"></a>
   <a href="https://github.com/catstats/Q-SHAP/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-GPL%20v2-6254bf" alt="License: GPL v2"></a>
+  <a href="https://github.com/catstats/Q-SHAP/blob/master/docs/index.rst"><img src="https://img.shields.io/badge/docs-Python-2875cb" alt="Python documentation"></a>
   <a href="https://arxiv.org/abs/2608.24104v2"><img src="https://img.shields.io/badge/arXiv-software%20paper-b02071" alt="Software paper on arXiv"></a>
+  <a href="https://doi.org/10.48550/arXiv.2407.03515"><img src="https://img.shields.io/badge/DOI-method%20paper-7341b3" alt="Method paper DOI 10.48550/arXiv.2407.03515"></a>
 </p>
 
 <p align="center"><a href="#installation">Install</a> · <a href="#quick-start-with-xgboost">Quick start</a> · <a href="https://github.com/catstats/Q-SHAP/blob/master/docs/api.rst">API</a> · <a href="https://github.com/catstats/Q-SHAP/blob/master/Q-SHAP%20Tutorial.ipynb">Tutorial</a> · <a href="#citation">Cite</a> · <a href="https://github.com/catstats/Q-SHAP_R">R package</a></p>
