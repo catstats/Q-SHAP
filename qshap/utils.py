@@ -167,14 +167,10 @@ class tree_summary:
 
 def _as_single_output_tree_values(value):
     values = np.asarray(value, dtype=np.float64)
-    if values.ndim == 1:
-        return values
-
-    squeezed = np.squeeze(values)
-    if squeezed.ndim == 1 and squeezed.shape[0] == values.shape[0]:
-        return np.ascontiguousarray(squeezed, dtype=np.float64)
-
-    raise ValueError("Only single-output regression trees are supported")
+    # Axis zero indexes nodes, even when the tree consists of a single leaf.
+    if values.ndim == 0 or any(size != 1 for size in values.shape[1:]):
+        raise ValueError("Only single-output regression trees are supported")
+    return np.ascontiguousarray(values.reshape(-1))
 
 
     
@@ -525,7 +521,9 @@ def catboost_oblivious_to_simple(
     little-endian leaf-index order. Reversing the splits gives a top-down
     complete binary tree whose BFS leaf order matches CatBoost's leaf order.
     """
-    splits = tree_data.get("splits", [])
+    splits = tree_data.get("splits")
+    if splits is None:
+        splits = []
     leaf_values = np.asarray(tree_data["leaf_values"], dtype=np.float64) * scale
     leaf_weights = np.asarray(
         tree_data.get("leaf_weights", np.ones_like(leaf_values)),

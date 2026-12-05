@@ -85,6 +85,7 @@ class vis:
             upper + 0.15 * span if upper > 0 else (0 if lower < 0 else 1),
         )
 
+        figure = plt.figure()
         if not horizontal:
             bars = plt.bar(range(len(sorted_x)), sorted_x, color=colors)
             plt.xticks(range(len(sorted_x)), tick_labels, rotation=rotation)
@@ -139,7 +140,7 @@ class vis:
 
         plt.show()
         
-        plt.close()
+        plt.close(figure)
     
     # vis.rsq(rsq_res)
     # # Change color
@@ -576,6 +577,7 @@ class vis:
         #cumulative_explained_variance = np.cumsum(sorted_variances / np.sum(x))
         
         
+        figure = plt.figure()
         plt.plot(range(1, max_comp + 1), sorted_variances, marker=marker, linestyle=linestyle)
         plt.title(title)
         plt.xlabel(xtitle)
@@ -585,7 +587,7 @@ class vis:
         plt.xticks(range(1, max_comp + 1), range(1, max_comp + 1))
         plt.show()
         
-        plt.close()
+        plt.close(figure)
         
         return selected_indices
     
@@ -631,6 +633,7 @@ class vis:
         # Step 3: Calculate cumulative variance
         cumulative_variance = np.cumsum(explained_variance_sorted)
 
+        figure = plt.figure()
         plt.axhline(y=r_squared, color='red', linestyle='--', label=f'Model R² = {r_squared:.2f}')
         plt.plot(
             np.arange(1, len(explained_variance_sorted) + 1),  # X-axis: Number of components
@@ -656,7 +659,7 @@ class vis:
         # Show plot (grid is disabled by default)
         plt.show()
 
-        plt.close()
+        plt.close(figure)
     
     @staticmethod
     def gcorr(x, color_map_name="Blues", horizontal=False, max_feature=10, cutoff=0, title="Generalized Correlation of Features to the Outcome", xtitle="Feature index", ytitle="Generalized Correlation", rotation=0, label=None, decimal=3, save_name=None):

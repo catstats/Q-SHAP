@@ -27,6 +27,8 @@ def T2_sample(i, w_matrix, w_ind, init_prediction, store_v_invc, store_z, shap_v
             union_f12 = feature_uniq[(w_ind[l1, feature_uniq] + w_ind[l2, feature_uniq]) >= 1]
             
             n12 = len(union_f12)
+            if n12 == 0:
+                continue
             # begin to use the property of complex conjugate
             n12_c = n12 // 2 + 1
 
