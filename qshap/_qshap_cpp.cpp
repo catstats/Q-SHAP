@@ -1142,26 +1142,31 @@ PyObject *py_catboost_qshap_r2_fast(PyObject *, PyObject *args) {
                 loss_sum, total_loss_by_sample, compute_sd);
         }
 
+        std::vector<double> loss_m2;
         if (compute_sd) {
+            loss_m2.assign(n_features, 0.0);
+            std::vector<double> mean_offset(n_features, 0.0);
             for (int i = 0; i < n_samples; ++i) {
                 for (int j = 0; j < n_features; ++j) {
                     const double value = total_loss_by_sample[
                         static_cast<size_t>(i) * n_features + j];
-                    loss_sumsq[static_cast<size_t>(j)] += value * value;
+                    loss_sumsq[j] += value * value;
+                    // Accumulate the central moment around the first row's loss.
+                    const double shifted = value - total_loss_by_sample[j];
+                    const double delta = shifted - mean_offset[j];
+                    mean_offset[j] += delta / (i + 1);
+                    loss_m2[j] += delta * (shifted - mean_offset[j]);
                 }
             }
         }
 
-        double y_sum = 0.0;
-        for (int i = 0; i < n_samples; ++i) {
-            y_sum += y[i];
-        }
-        const double y_mean = y_sum / static_cast<double>(n_samples);
-
+        double mean_offset = 0.0;
         double sst = 0.0;
         for (int i = 0; i < n_samples; ++i) {
-            const double centered = y[i] - y_mean;
-            sst += centered * centered;
+            const double shifted = y[i] - y[0];
+            const double delta = shifted - mean_offset;
+            mean_offset += delta / (i + 1);
+            sst += delta * (shifted - mean_offset);
         }
         if (sst <= 0.0) {
             throw std::runtime_error("Cannot compute R2 decomposition when y has zero variance");
@@ -1209,32 +1214,20 @@ PyObject *py_catboost_qshap_r2_fast(PyObject *, PyObject *args) {
         }
 
         if (compute_sd) {
-            std::vector<double> sd_rsq(static_cast<size_t>(n_features),
-                                       std::numeric_limits<double>::quiet_NaN());
-            if (n_samples > 1) {
-                for (int j = 0; j < n_features; ++j) {
-                    const double sum = loss_sum[static_cast<size_t>(j)];
-                    const double sumsq = loss_sumsq[static_cast<size_t>(j)];
-                    const double var = std::max(
-                        (sumsq - (sum * sum) / static_cast<double>(n_samples)) /
-                            static_cast<double>(n_samples - 1),
-                        0.0);
-                    sd_rsq[static_cast<size_t>(j)] =
-                        std::sqrt(static_cast<double>(n_samples) * var) / sst;
-                }
+            std::vector<double> sd_rsq(n_features);
+            const double scale = static_cast<double>(n_samples) / (n_samples - 1);
+            for (int j = 0; j < n_features; ++j) {
+                sd_rsq[j] = std::sqrt(scale * loss_m2[j]) / sst;
             }
-
-            PyObject *loss_sumsq_obj = make_output_vector(loss_sumsq);
-            PyObject *sd_rsq_obj = make_output_vector(sd_rsq);
-            if (loss_sumsq_obj == nullptr || sd_rsq_obj == nullptr) {
-                Py_XDECREF(loss_sumsq_obj);
-                Py_XDECREF(sd_rsq_obj);
+            PyObjectRef raw_sumsq(make_output_vector(loss_sumsq));
+            PyObjectRef centered_sumsq(make_output_vector(loss_m2));
+            PyObjectRef sd(make_output_vector(sd_rsq));
+            if (!raw_sumsq.ptr || !centered_sumsq.ptr || !sd.ptr ||
+                PyDict_SetItemString(out.ptr, "loss_sumsq", raw_sumsq.ptr) < 0 ||
+                PyDict_SetItemString(out.ptr, "loss_m2", centered_sumsq.ptr) < 0 ||
+                PyDict_SetItemString(out.ptr, "sd_rsq", sd.ptr) < 0) {
                 return nullptr;
             }
-            PyDict_SetItemString(out.ptr, "loss_sumsq", loss_sumsq_obj);
-            PyDict_SetItemString(out.ptr, "sd_rsq", sd_rsq_obj);
-            Py_DECREF(loss_sumsq_obj);
-            Py_DECREF(sd_rsq_obj);
         } else {
             Py_INCREF(Py_None);
             PyDict_SetItemString(out.ptr, "loss_sumsq", Py_None);

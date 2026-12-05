@@ -33,11 +33,12 @@ def _response_mean_sst(y):
     # The mean of repeated decimal values can round away from that value.
     if np.all(y == y[0]):
         raise ValueError("Cannot compute R2 decomposition when y has zero variance")
-    mean = np.mean(y)
-    sst = np.sum((y - mean) ** 2)
+    with np.errstate(over="ignore", invalid="ignore"):
+        shifted = y - y[0]
+        sst = np.sum((shifted - shifted.mean()) ** 2)
     if not np.isfinite(sst) or sst <= 0:
         raise ValueError("R2 decomposition requires a finite, positive response sum of squares")
-    return mean, sst
+    return np.mean(y), sst
 
 
 def fast_catboost_qshap_r2(model, X, y, compute_sd=True):
@@ -55,14 +56,7 @@ def fast_catboost_qshap_r2(model, X, y, compute_sd=True):
     if not compute_sd:
         return rsq
 
-    if stats.n > 1:
-        loss_var = np.maximum(
-            (stats.loss_sumsq - (stats.loss_sum * stats.loss_sum) / stats.n) / (stats.n - 1),
-            0.0,
-        )
-        sd_rsq = np.sqrt(stats.n * loss_var) / sst
-    else:
-        sd_rsq = np.full_like(rsq, np.nan)
+    sd_rsq = np.sqrt((stats.n / (stats.n - 1)) * stats.loss_m2) / sst
 
     from types import SimpleNamespace
 
