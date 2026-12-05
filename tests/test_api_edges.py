@@ -7,6 +7,19 @@ from qshap import gazer
 from qshap.vis_module import vis
 
 
+def test_single_output_shap_formats_preserve_row_and_feature_order():
+    matrix = np.array([[0., 2.], [0., 3.]])
+    for values in (matrix, [matrix], matrix[:, :, None]):
+        np.testing.assert_array_equal(backend_module.as_t0_matrix(values), matrix)
+    np.testing.assert_array_equal(backend_module.as_t0_matrix(matrix[0]), matrix[:1])
+
+
+def test_target_vector_broadcasts_scalar_and_rejects_wrong_row_count():
+    np.testing.assert_array_equal(backend_module.as_target_vector(2., 3), [2., 2., 2.])
+    with pytest.raises(ValueError, match="one value per row"):
+        backend_module.as_target_vector([1., 2.], 3)
+
+
 def test_gcorr_returns_square_root_and_is_static():
     rsq = np.array([0.0, 0.25, 1.0])
     expected = np.array([0.0, 0.5, 1.0])

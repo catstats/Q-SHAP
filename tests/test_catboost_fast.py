@@ -8,8 +8,41 @@ cb = pytest.importorskip("catboost")
 from qshap import gazer
 from qshap._backend import catboost_qshap_r2_fast_cpp, cpp_available
 from qshap.boosting_importance import fast_catboost_qshap_r2
-from qshap.catboost_backend import route_oblivious_leaves
+from qshap.catboost_backend import catboost_leaf_T0_T2, route_oblivious_leaves
 from qshap.catboost_cached_importance import _catboost_global_loss_stats_python
+
+
+def test_catboost_leaf_terms_and_direct_estimator_match_native_stump():
+    train = np.tile([[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]], (12, 1))
+    model = cb.CatBoostRegressor(
+        iterations=1, depth=1, learning_rate=1, random_strength=0,
+        bootstrap_type="No", thread_count=1, verbose=False, allow_writing_files=False,
+    ).fit(train, np.where(train[:, 0] > 0, 6., 2.))
+    rows = train[[0, 1, 0, 2, 3, 2, 3, 1]]
+    target = np.array([5., 3., 2., 8., 4., 5., 6., 1.])
+    pool = cb.Pool(rows)
+    pred = model.predict(pool)
+    native = model.get_feature_importance(pool, type="ShapValues", thread_count=1)
+    baseline = native[:, -1]
+    loss = np.column_stack(((target - pred)**2 - (target - baseline)**2, np.zeros(len(rows))))
+    expected_rsq = -loss.sum(axis=0) / np.sum((target - target.mean())**2)
+
+    explainer = gazer(model)
+    tree = explainer.catboost_res[0]
+    for i, leaf in enumerate(route_oblivious_leaves(rows, tree)):
+        t0, t2 = catboost_leaf_T0_T2(tree, leaf, 2)
+        expected_square = (pred[i] - explainer.base_score)**2 - (baseline[i] - explainer.base_score)**2
+        np.testing.assert_allclose(t0, native[i, :2], atol=1e-12)
+        np.testing.assert_allclose(t2, [expected_square, 0.], atol=1e-12)
+
+    fast = fast_catboost_qshap_r2(model, rows, target, compute_sd=False)
+    np.testing.assert_allclose(fast, expected_rsq, atol=1e-12)
+    per_row = explainer.rsq(rows, target[:, None], local=True, backend="cpp", progress_bar=False)
+    np.testing.assert_allclose(per_row.loss, loss, atol=1e-12)
+    with pytest.raises((ValueError, RuntimeError), match="inconsistent"):
+        fast_catboost_qshap_r2(model, rows, target[:-1], compute_sd=False)
+    with pytest.raises((ValueError, RuntimeError), match="number of dimensions"):
+        fast_catboost_qshap_r2(model, rows[:, 0], target, compute_sd=False)
 
 
 def test_catboost_fast_rsq_matches_local_backend():
