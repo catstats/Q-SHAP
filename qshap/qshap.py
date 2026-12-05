@@ -1,7 +1,6 @@
 import numpy as np
 from numba import njit
 #import cProfile  
-from numba import complex128
 from qshap._backend import (
     as_2d_float64,
     as_t0_matrix,
@@ -34,8 +33,8 @@ def T2_sample(i, w_matrix, w_ind, init_prediction, store_v_invc, store_z, shap_v
             v_invc = store_v_invc[n12, :n12_c]
             z = store_z[n12, :n12_c]
 
-            p_z = np.zeros((n12_c), dtype=complex128)
-            tmp_p_z = np.zeros((n12_c), dtype=complex128)
+            p_z = np.zeros(n12_c, dtype=np.complex128)
+            tmp_p_z = np.zeros(n12_c, dtype=np.complex128)
 
             for k in range(n12_c):
                 p_z[k] = np.prod(z[k] + w_matrix[l1, union_f12] * w_matrix[l2, union_f12])

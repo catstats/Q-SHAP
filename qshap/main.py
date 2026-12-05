@@ -12,7 +12,7 @@ import sklearn.ensemble
 import sklearn.tree
 from tqdm.auto import tqdm
 
-from qshap.boosting_importance import fast_catboost_qshap_r2
+from qshap.boosting_importance import _response_mean_sst, fast_catboost_qshap_r2
 from qshap.catboost_backend import catboost_float_features, route_tree_leaf_nodes
 from qshap.qshap import loss_treeshap
 from qshap.utils import (
@@ -376,20 +376,20 @@ class gazer:
 
         Parameters
         ----------
-        x : numpy.ndarray of shape (n_samples, n_features)
+        x : numpy.ndarray or pandas.DataFrame of shape (n_samples, n_features)
             Numeric feature matrix in the fitted model's column order.
-        y : numpy.ndarray of shape (n_samples,)
-            Numeric responses corresponding to the rows of ``x``.
+        y : numpy.ndarray or pandas.Series of shape (n_samples,)
+            Numeric responses corresponding by position to the rows of ``x``.
         loss_out : bool, optional
             Legacy spelling for requesting local output. Defaults to False.
         ncore : int, optional
             Worker processes, default 1; -1 requests available CPUs. Capped by CPU
             count and sample size. Start scripts under a ``__main__`` guard.
         nsample : int or None, optional
-            Evaluate a random subset of this size, strictly between 0 and the
+            Evaluate a random subset of at least two rows and fewer than the
             original row count. Takes precedence over ``nfrac``.
         nfrac : float or None, optional
-            Subsample fraction strictly between 0 and 1; must select at least one row.
+            Subsample fraction strictly between 0 and 1; must select at least two rows.
         random_state : int, optional
             NumPy random seed for subsampling, default 42.
         progress_bar : bool, optional
@@ -415,10 +415,11 @@ class gazer:
         Raises
         ------
         ValueError
-            If the response has zero variance, a sampling size/fraction is invalid,
-            the sample is empty, or ``ncore`` is not positive or -1.
+            If the response is misaligned, has zero variance or contains non-finite
+            evaluated values, a sampling size/fraction is invalid, fewer than two
+            rows are evaluated, or ``ncore`` is not positive or -1.
         TypeError
-            If ``ncore`` is not an integer (booleans are rejected).
+            If ``ncore`` or ``nsample`` is not an integer (booleans are rejected).
         RuntimeError
             If a required compiled backend cannot load.
 
@@ -436,31 +437,30 @@ class gazer:
         if local is not None:
             loss_out = bool(local)
         
+        y = np.asarray(y, dtype=np.float64)
+        if y.ndim == 2 and y.shape[1] == 1:
+            y = y[:, 0]
+        if y.shape != (len(x),):
+            raise ValueError("y must have one value per row of x")
+
         if nsample is not None:
-            if nsample <=0 or nsample >= x.shape[0]:
-                raise ValueError("Samping sample size (nsample) must be larger than 0 and smaller than the total number of samples, use None for no sampling.")
-            np.random.seed(random_state)
-            sample_ind = np.random.choice(len(x), nsample, replace=False)
-            x = x[sample_ind]
-            y = y[sample_ind]
-   
-        if nfrac is not None and nsample is None:
-            if nfrac <= 0 or nfrac >= 1:
-                raise ValueError("Sample fraction (nfrac) must be between (0, 1), use None for no sampling.")
-            np.random.seed(random_state)
+            if isinstance(nsample, bool) or not isinstance(nsample, Integral):
+                raise TypeError("nsample must be an integer")
+            if not 2 <= nsample < len(x):
+                raise ValueError("nsample must select at least two rows and fewer than all rows")
+        elif nfrac is not None:
+            if not 0 < nfrac < 1:
+                raise ValueError("nfrac must be strictly between 0 and 1")
             nsample = int(len(x) * nfrac)
-            sample_ind = np.random.choice(len(x), nsample, replace=False)
-            x = x[sample_ind]
+            if nsample < 2:
+                raise ValueError("nfrac must select at least two rows")
+
+        if nsample is not None:
+            sample_ind = np.random.RandomState(random_state).choice(len(x), nsample, replace=False)
+            x = x.iloc[sample_ind] if hasattr(x, "iloc") else x[sample_ind]
             y = y[sample_ind]
-                  
+
         ncore = _resolve_ncore(ncore, len(x))
-
-        explainer = self.explainer
-        y_mean_ori = np.mean(y)
-        sst = np.sum((y - y_mean_ori) ** 2)
-
-        if sst <= 0:
-            raise ValueError("Cannot compute R2 decomposition when y has zero variance")
 
         if (
             self.model_kind == "catboost"
@@ -468,7 +468,8 @@ class gazer:
             and not loss_out
         ):
             return fast_catboost_qshap_r2(self, x, y, compute_sd=False)
-        
+
+        y_mean_ori, sst = _response_mean_sst(y)
         if ncore==1:
             loss = self.loss(x, y, y_mean_ori=y_mean_ori, progress_bar=progress_bar, backend=backend)
         else:
