@@ -105,6 +105,12 @@ def complex_dot_v2(p, v_invc, d):
 # print(complex_dot_v2(v7, v8, len(v5)))
 
 
+# LightGBM's MissingType enum and dense predictor's kZeroThreshold (a float).
+_LGB_MISSING_NONE, _LGB_MISSING_ZERO, _LGB_MISSING_NAN = range(3)
+_LGB_MISSING_TYPES = {"None": _LGB_MISSING_NONE, "Zero": _LGB_MISSING_ZERO, "NaN": _LGB_MISSING_NAN}
+_LGB_ZERO_THRESHOLD = float(np.float32(1e-35))
+
+
 @dataclass(frozen=True)
 class simple_tree:
     """
@@ -130,6 +136,7 @@ class simple_tree:
     node_count: int
     default_left: object = None
     xgboost_split: bool = False
+    lgb_missing_type: object = None
 
 
 @dataclass(frozen=True)
@@ -163,6 +170,7 @@ class tree_summary:
     node_count: int
     default_left: object = None
     xgboost_split: bool = False
+    lgb_missing_type: object = None
     
 
 def _as_single_output_tree_values(value):
@@ -220,13 +228,13 @@ def summarize_tree(tree):
         tree.children_left, tree.children_right, tree.feature, feature_uniq,
         tree.threshold, tree.max_depth, sample_weight, init_prediction,
         tree_value, tree.n_node_samples, tree.node_count, default_left,
-        xgboost_split,
+        xgboost_split, getattr(tree, "lgb_missing_type", None),
     )
 
 
 def traversal_weight(x, v, w, children_left, children_right, feature, threshold,
                      default_left, xgboost_split, sample_weight, leaf_ind,
-                     w_res, w_ind, depth, met_feature):
+                     w_res, w_ind, depth, met_feature, lgb_missing_type=None):
     """
     Calculate the weight in the treeSHAP. 
 
@@ -278,7 +286,19 @@ def traversal_weight(x, v, w, children_left, children_right, feature, threshold,
         w_r = w.copy()
 
         split_value = x[split_feature]
-        if np.isnan(split_value):
+        if lgb_missing_type is not None:
+            mode = lgb_missing_type[v]
+            # Dense LightGBM inputs omit near-zero entries. NumericalDecision
+            # also treats NaN as zero at nodes whose MissingType is not NaN.
+            if abs(split_value) <= _LGB_ZERO_THRESHOLD or (
+                mode != _LGB_MISSING_NAN and np.isnan(split_value)
+            ):
+                split_value = 0.0
+            if np.isnan(split_value) or (mode == _LGB_MISSING_ZERO and split_value == 0.0):
+                go_left = default_left[v]
+            else:
+                go_left = split_value <= split_threshold
+        elif np.isnan(split_value):
             go_left = default_left[v]
         elif xgboost_split:
             go_left = np.float32(split_value) < np.float32(split_threshold)
@@ -294,10 +314,10 @@ def traversal_weight(x, v, w, children_left, children_right, feature, threshold,
 
         traversal_weight(x, v_l, w, children_left, children_right, feature,
                          threshold, default_left, xgboost_split, sample_weight,
-                         leaf_ind, w_res, w_ind, depth+1, met_feature)
+                         leaf_ind, w_res, w_ind, depth+1, met_feature, lgb_missing_type)
         traversal_weight(x, v_r, w_r, children_left, children_right, feature,
                          threshold, default_left, xgboost_split, sample_weight,
-                         leaf_ind, w_res, w_ind, depth+1, met_feature)
+                         leaf_ind, w_res, w_ind, depth+1, met_feature, lgb_missing_type)
 
         
 def weight(x, summary_tree):
@@ -327,7 +347,7 @@ def weight(x, summary_tree):
         x, 0, w, summary_tree.children_left, summary_tree.children_right,
         summary_tree.feature, summary_tree.threshold, summary_tree.default_left,
         summary_tree.xgboost_split, summary_tree.sample_weight, leaf_ind,
-        w_res, w_ind, 0, met_feature,
+        w_res, w_ind, 0, met_feature, getattr(summary_tree, "lgb_missing_type", None),
     )
     return w_res, w_ind
 
@@ -377,13 +397,15 @@ def xgb_formatter(model_data, max_depth):
     return(xgb_tree)
 
 
-def lgb_formatter(model_data, max_depth):
+def lgb_formatter(model_data, max_depth, feature_names=None):
     """
     This function takes the trees_to_dataframe() format of the LightGBM output and transform it to a list that treeshap rsq can understand
     
     Parameters:
     model_data: the output of trees_to_dataframe() file
     max_depth: the max tree depth
+    feature_names: names in fitted column order from Booster.feature_name().
+        If omitted, split labels must encode column positions.
     
     Examples:
     lgb_tree_res = lgb_formatter(model_data, max_depth)
@@ -391,6 +413,9 @@ def lgb_formatter(model_data, max_depth):
     ntree = model_data['tree_index'].iloc[-1] + 1
 
     lgb_tree = []
+    feature_positions = None if feature_names is None else {
+        name: index for index, name in enumerate(feature_names)
+    }
 
     def _is_missing(value):
         return value is None or (isinstance(value, (float, np.floating)) and np.isnan(value))
@@ -403,6 +428,10 @@ def lgb_formatter(model_data, max_depth):
         if isinstance(value, (float, np.floating)):
             return -1 if np.isnan(value) else int(value)
         value = str(value)
+        if feature_positions is not None:
+            if value not in feature_positions:
+                raise ValueError(f"Unknown LightGBM split feature {value!r}")
+            return feature_positions[value]
         if value.startswith("Column_"):
             return int(value.replace("Column_", ""))
         if value.startswith("feature_"):
@@ -426,6 +455,13 @@ def lgb_formatter(model_data, max_depth):
             dtype=np.int64,
         )
         
+        missing_type = None
+        if "missing_type" in tree:
+            # Leaves have no missing policy; the value there is never consulted.
+            missing_type = np.array([
+                _LGB_MISSING_TYPES[mode] if column >= 0 else _LGB_MISSING_NONE
+                for mode, column in zip(tree["missing_type"], split_feature)
+            ], dtype=np.int8)
         lgb_tree.append(simple_tree(np.array([_map_child(v, node_mapping) for v in tree['left_child']], dtype=np.int64),
                                     np.array([_map_child(v, node_mapping) for v in tree['right_child']], dtype=np.int64),
                                     split_feature,
@@ -434,7 +470,8 @@ def lgb_formatter(model_data, max_depth):
                                     np.array(tree["count"], dtype=np.float64),
                                     np.array(tree["value"], dtype=np.float64),
                                     int(tree.shape[0]),
-                                    np.array(tree["missing_direction"] == "left", dtype=np.bool_)))
+                                    np.array(tree["missing_direction"] == "left", dtype=np.bool_),
+                                    lgb_missing_type=missing_type))
     return(lgb_tree)
 
 

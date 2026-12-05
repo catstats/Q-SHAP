@@ -14,12 +14,11 @@ from tqdm.auto import tqdm
 
 from qshap.boosting_importance import _response_mean_sst, fast_catboost_qshap_r2
 from qshap.catboost_backend import catboost_float_features, route_tree_leaf_nodes
-from qshap.qshap import loss_treeshap
+from qshap.qshap import loss_from_tree_contributions, loss_treeshap
 from qshap.utils import (
     catboost_formatter,
     divide_chunks,
     lgb_formatter,
-    lgb_shap,
     simple_trees_to_shap_models,
     store_complex_root,
     store_complex_v_invc,
@@ -157,8 +156,7 @@ class gazer:
             self.model_kind = "lightgbm"
             max_depth_lgb = model.get_params().get("max_depth")
             self.max_depth = max_depth_lgb if max_depth_lgb is not None and max_depth_lgb > 0 else 31
-            self.lgb_res = lgb_formatter(model.booster_.trees_to_dataframe(), self.max_depth)
-            self.lgb_shap_res = lgb_shap(self.lgb_res)
+            self.lgb_res = self._parse_lightgbm_trees()
 
         elif _is_catboost_regressor(model):
             self.model_kind = "catboost"
@@ -174,6 +172,18 @@ class gazer:
         self.store_v_invc = store_complex_v_invc(self.max_depth * 2)
         self.store_z = store_complex_root(self.max_depth * 2)
         
+    def _parse_lightgbm_trees(self):
+        booster = self.model.booster_
+        return lgb_formatter(booster.trees_to_dataframe(), self.max_depth,
+                             feature_names=booster.feature_name())
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        # Older pickles cached LightGBM trees without the fitted missing policies.
+        if (getattr(self, "model_kind", None) == "lightgbm"
+                and getattr(self.lgb_res[0], "lgb_missing_type", None) is None):
+            self.lgb_res = self._parse_lightgbm_trees()
+
     def get_tree(self, tree=0):
         """Return the parsed fields of one tree.
 
@@ -190,7 +200,9 @@ class gazer:
             ``feature`` (zero-based columns, -1 at leaves), ``threshold``,
             ``max_depth``, ``n_node_samples`` (node cover/weight), ``value``,
             ``node_count``, ``default_left`` (missing routing, possibly None),
-            and ``xgboost_split`` (strict float32 split convention).
+            and ``xgboost_split`` (strict float32 split convention). For LightGBM
+            trees, ``lgb_missing_type`` gives each split's native missing policy
+            (0 for None, 1 for Zero, 2 for NaN).
 
         Raises
         ------
@@ -218,6 +230,8 @@ class gazer:
         result = {name: getattr(parsed_tree, name) for name in fields[:8]}
         result["default_left"] = getattr(parsed_tree, "default_left", None)
         result["xgboost_split"] = getattr(parsed_tree, "xgboost_split", False)
+        if self.model_kind == "lightgbm":
+            result["lgb_missing_type"] = parsed_tree.lgb_missing_type
         return result
 
 
@@ -322,8 +336,8 @@ class gazer:
         # LightGBM
         elif self.model_kind == "lightgbm":
             lgb_res = self.lgb_res
-            lgb_shap_res = self.lgb_shap_res
-            num_tree = model.n_iter_
+            booster = model.booster_
+            num_tree = len(lgb_res)
 
             loss = np.zeros_like(x, dtype=np.float64)
             cumulative_prediction = np.zeros(x.shape[0], dtype=np.float64)
@@ -331,18 +345,18 @@ class gazer:
             iterator = tqdm(range(num_tree)) if progress_bar else range(num_tree)
 
             for i in iterator:
-                # get summary_tree first 
                 res = y - cumulative_prediction
-                
                 summary_tree = summarize_tree(lgb_res[i])
-                explainer = shap.TreeExplainer(lgb_shap_res[i])
-                
-                # learning rate is different
-                loss += loss_treeshap(x, res, summary_tree, store_v_invc, store_z, explainer, 1, backend=backend)
-                tree_pred = model.booster_.predict(
-                    x, start_iteration=i, num_iteration=1, raw_score=True
+                # The native first-order terms honor each split's missing policy.
+                # Their sum, including the bias column, is this tree's raw score.
+                contributions = booster.predict(
+                    x, start_iteration=i, num_iteration=1, pred_contrib=True
                 )
-                cumulative_prediction += tree_pred
+                loss += loss_from_tree_contributions(
+                    x, res, summary_tree, store_v_invc, store_z, contributions[:, :-1],
+                    backend=backend,
+                )
+                cumulative_prediction += contributions.sum(axis=1)
 
         # CatBoost
         elif self.model_kind == "catboost":
