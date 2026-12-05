@@ -53,3 +53,42 @@ def test_loss_save_preserves_negative_values_without_a_notebook(monkeypatch, tmp
 def test_rsq_reports_when_cutoff_hides_every_feature():
     with pytest.raises(ValueError, match="at least one value"):
         vis.rsq(np.array([-2., -1.]))
+
+
+def test_notebook_loss_selector_passes_signed_values_for_the_chosen_row(monkeypatch):
+    import qshap.vis_module as module
+
+    rows = np.array([[1., 3.], [-4., -2.]])
+    figures = []
+    monkeypatch.setattr(plt, "show", lambda: figures.append(plt.gcf()))
+
+    def bind(callback, controls):
+        selector = controls["i"]
+        assert (selector.min, selector.max) == (0, 1)
+        callback(1)
+        return module.widgets.Output()
+
+    monkeypatch.setattr(module.widgets, "interactive_output", bind)
+    monkeypatch.setattr(module, "display", lambda *args: None)
+    vis.loss(rows)
+    figure, = figures
+    assert [bar.get_height() for bar in figure.axes[0].patches] == [-2., -4.]
+    plt.close(figure)
+
+
+@pytest.mark.parametrize(("values", "message"), [
+    (np.array([[1., 2.]]), "one-dimensional"),
+    ([np.nan, 1.], "finite"),
+])
+def test_ranked_bars_reject_invalid_contributions(values, message):
+    with pytest.raises(ValueError, match=message):
+        vis.rsq(values)
+
+
+def test_plots_validate_feature_labels_and_observation_selection():
+    with pytest.raises(ValueError, match="label"):
+        vis.rsq([1., 2.], label=["one"])
+    with pytest.raises(ValueError, match="two-dimensional"):
+        vis.loss([1., 2.])
+    with pytest.raises(ValueError, match="observation index"):
+        vis.loss([[1., 2.]], save_ind=1)

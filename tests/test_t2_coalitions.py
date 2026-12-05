@@ -1,8 +1,10 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
-from qshap.qshap import T2
+from qshap.qshap import T2, loss_from_tree_contributions
 from qshap.utils import store_complex_root, store_complex_v_invc, summarize_tree
 
 
@@ -36,3 +38,22 @@ def test_cpp_t2_matches_all_squared_coalitions():
         np.zeros(len(x)),
     ))
     np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=0)
+
+
+def test_t2_reports_inconsistent_saved_tree_metadata():
+    from sklearn.tree import DecisionTreeRegressor
+
+    x = np.array([[-1.], [1.]])
+    tree = summarize_tree(DecisionTreeRegressor(max_depth=1, random_state=1).fit(x, [-1., 1.]).tree_)
+    weights, roots_of_unity = store_complex_v_invc(2), store_complex_root(2)
+    for changes, message in [
+        ({"threshold": tree.threshold[:-1]}, "same node_count"),
+        ({"lgb_missing_type": np.array([0], dtype=np.int8)}, "one mode per node"),
+        ({"roots": (1,)}, "first tree root"),
+        ({"roots": (0, tree.node_count)}, "increasing node indices"),
+    ]:
+        with pytest.raises(RuntimeError, match=message):
+            T2(x, replace(tree, **changes), weights, roots_of_unity, backend="cpp")
+    with pytest.raises(RuntimeError, match="dimensions are inconsistent"):
+        loss_from_tree_contributions(x, [-1., 1.], tree, weights, roots_of_unity,
+                                     np.zeros((2, 2)), backend="cpp")

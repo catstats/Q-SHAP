@@ -565,10 +565,18 @@ def _catboost_split_threshold(split_info):
     raise ValueError("Cannot find threshold/border in CatBoost split info")
 
 
-def _catboost_split_default_left(split_info, default_left_by_feature=None):
-    feature_index = int(split_info.get("float_feature_index", -1))
+def _catboost_split_default_left(split_info, default_left_by_feature=None, flat_feature_index=None):
     if default_left_by_feature is None:
         return True
+    if "float_feature_index" in split_info:
+        feature_index = int(split_info["float_feature_index"])
+    else:
+        # Missing policies are keyed by float feature, including for splits
+        # that refer directly to a column in the original input.
+        column = int(split_info["flat_feature_index"])
+        feature_index = column if flat_feature_index is None else next(
+            (index for index, flat in flat_feature_index.items() if flat == column), None
+        )
     return bool(default_left_by_feature.get(feature_index, True))
 
 
@@ -640,7 +648,7 @@ def catboost_oblivious_to_simple(
     )
     level_default_left = np.asarray(
         [
-            _catboost_split_default_left(split_info, default_left_by_feature)
+            _catboost_split_default_left(split_info, default_left_by_feature, flat_feature_index)
             for split_info in splits_topdown
         ],
         dtype=np.bool_,
@@ -767,7 +775,7 @@ def catboost_non_oblivious_to_simple(
         feature[node] = _catboost_split_feature(split_info, flat_feature_index)
         threshold[node] = _catboost_split_threshold(split_info)
         default_left[node] = _catboost_split_default_left(
-            split_info, default_left_by_feature
+            split_info, default_left_by_feature, flat_feature_index
         )
 
     for node in range(node_count - 1, -1, -1):
