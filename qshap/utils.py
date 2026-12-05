@@ -405,6 +405,8 @@ def xgb_formatter(model_data, max_depth):
     xgb_tree = []
 
     for tree in trees_data:
+        if tree.get("categories_nodes") or any(tree.get("split_type", ())):
+            raise NotImplementedError("Q-SHAP does not support XGBoost categorical splits")
         # XGBoost stores and evaluates numeric features as float32, routes
         # equality to the right, and learns a default direction for missing
         # values. Keep the raw float32 thresholds and routing flags so the
@@ -444,6 +446,14 @@ def lgb_formatter(model_data, max_depth, feature_names=None):
     lgb_tree_res = lgb_formatter(model_data, max_depth)
     """
     ntree = model_data['tree_index'].iloc[-1] + 1
+    splits = model_data.loc[model_data["split_feature"].notna()]
+    if not splits.empty:
+        if "decision_type" not in splits:
+            raise ValueError("Missing LightGBM split decision_type")
+        if splits["decision_type"].eq("==").any():
+            raise NotImplementedError("Q-SHAP does not support LightGBM categorical splits")
+        if not splits["decision_type"].isin(["<="]).all():
+            raise ValueError("Unsupported LightGBM split decision_type")
 
     lgb_tree = []
     feature_positions = None if feature_names is None else {

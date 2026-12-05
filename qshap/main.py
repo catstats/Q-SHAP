@@ -119,6 +119,7 @@ class gazer:
     Notes
     -----
     The explainer caches parsed trees and numerical preparation for reuse.
+    XGBoost and LightGBM trees must use numeric threshold splits.
     CatBoost accepts numeric scalar regression trees using SymmetricTree,
     Depthwise, or Lossguide. Categorical/CTR, text, and embedding split
     representations are not supported. Input columns must retain training order.
@@ -135,7 +136,8 @@ class gazer:
 
         elif isinstance(model, sklearn.ensemble.GradientBoostingRegressor):
             self.model_kind = "sklearn_gbdt"
-            self.explainer = shap.TreeExplainer(model)
+            if model.init_ != "zero":
+                self.explainer = shap.TreeExplainer(model)
             self.max_depth = model.max_depth
 
         elif _is_xgboost_regressor(model):
@@ -169,6 +171,9 @@ class gazer:
         else:
             raise NotImplementedError(f"Model not supported yet. {_supported_models_message()}")
 
+        if self.model_kind in ("xgboost", "lightgbm"):
+            self._numeric_splits_checked = True
+
         # store v_inc * c /d evaluated at complex roots
         self.store_v_invc = store_complex_v_invc(self.max_depth * 2)
         self.store_z = store_complex_root(self.max_depth * 2)
@@ -196,6 +201,11 @@ class gazer:
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        # Old caches lost the distinction between category sets and thresholds.
+        if (state.get("model_kind") in ("xgboost", "lightgbm")
+                and not state.get("_numeric_splits_checked")):
+            self.__init__(self.model)
+            return
         # Older pickles cached LightGBM trees without the fitted missing policies.
         if (getattr(self, "model_kind", None) == "lightgbm"
                 and getattr(self.lgb_res[0], "lgb_missing_type", None) is None):
@@ -266,8 +276,8 @@ class gazer:
         y : numpy.ndarray of shape (n_samples,)
             Numeric responses corresponding to the rows of ``x``.
         y_mean_ori : float or None, optional
-            Original response mean. Defaults to ``mean(y)``; parallel chunks share
-            the mean of the full evaluated sample.
+            Optional override for scikit-learn gradient boosting's first-stage
+            baseline. By default the fitted initializer supplies that prediction.
         progress_bar : bool, optional
             Display progress over trees where supported. Defaults to True.
         backend : {"auto", "cpp", "numba"}, optional
@@ -295,34 +305,26 @@ class gazer:
         store_z = self.store_z
         explainer = self.explainer
 
-        if y_mean_ori is None:
-            y_mean_ori = np.mean(y)
-
         if self.model_kind == "sklearn_tree":
             summary_tree = summarize_tree(model.tree_)
             loss = loss_treeshap(x, y, summary_tree, store_v_invc, store_z, explainer, backend=backend)
 
         # GBM 
         elif self.model_kind == "sklearn_gbdt":
-            ensemble_tree = model.estimators_
-            num_tree = len(model)
-            staged_predict = list(model.staged_predict(x))
-            # learning_rate 
-            alpha = model.learning_rate
-        
+            previous_prediction = y_mean_ori
+            if previous_prediction is None:
+                previous_prediction = 0.0 if model.init_ == "zero" else model.init_.predict(x)
             loss = np.zeros_like(x, dtype=np.float64)
-            
-            iterator = tqdm(range(num_tree)) if progress_bar else range(num_tree)
-
-            for i in iterator:
-                if i==0:
-                    res = y - y_mean_ori
-                else:
-                    res = y - staged_predict[i-1]
-                    
-                summary_tree = summarize_tree(ensemble_tree[i, 0].tree_)
-                explainer = shap.TreeExplainer(ensemble_tree[i, 0])
-                loss += loss_treeshap(x, res, summary_tree, store_v_invc, store_z, explainer, alpha, backend=backend)
+            stages = zip(model.estimators_[:, 0], model.staged_predict(x))
+            if progress_bar:
+                stages = tqdm(stages, total=len(model))
+            for estimator, prediction in stages:
+                summary_tree = summarize_tree(estimator.tree_)
+                loss += loss_treeshap(
+                    x, y - previous_prediction, summary_tree, store_v_invc, store_z,
+                    shap.TreeExplainer(estimator), model.learning_rate, backend=backend,
+                )
+                previous_prediction = prediction
 
         # XGBOOST 
         elif self.model_kind == "xgboost":
@@ -495,9 +497,9 @@ class gazer:
         ):
             return fast_catboost_qshap_r2(self, x, y, compute_sd=False)
 
-        y_mean_ori, sst = _response_mean_sst(y)
+        _, sst = _response_mean_sst(y)
         if ncore==1:
-            loss = self.loss(x, y, y_mean_ori=y_mean_ori, progress_bar=progress_bar, backend=backend)
+            loss = self.loss(x, y, progress_bar=progress_bar, backend=backend)
         else:
             x_chunks = divide_chunks(x, ncore)
             y_chunks = divide_chunks(y, ncore)
@@ -510,7 +512,7 @@ class gazer:
                 with ProcessPoolExecutor(max_workers=ncore) as executor:
                     futures = {
                         executor.submit(self.loss, x_chunks[i], y_chunks[i],
-                                        y_mean_ori, False, backend): i
+                                        progress_bar=False, backend=backend): i
                         for i in range(ncore)
                     }
                     for future in as_completed(futures):
