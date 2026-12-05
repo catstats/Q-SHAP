@@ -56,6 +56,41 @@ def test_treeshap_reconstructs_model_predictions(fitted_regressor):
     )
 
 
+def test_get_tree_reconstructs_last_tree_predictions(fitted_regressor):
+    model, X, _ = fitted_regressor
+    rows = np.random.default_rng(173).normal(size=(32, X.shape[1])).astype(np.float32)
+    explainer = gazer(model)
+    tree = explainer.get_tree(-1)
+    if isinstance(model, DecisionTreeRegressor):
+        expected = model.predict(rows)
+    elif isinstance(model, GradientBoostingRegressor):
+        expected = model.estimators_[-1, 0].predict(rows)
+    elif explainer.model_kind == "xgboost":
+        previous = model.predict(rows, iteration_range=(0, model.n_estimators - 1),
+                                 output_margin=True)
+        expected = model.predict(rows, output_margin=True) - previous
+    elif explainer.model_kind == "lightgbm":
+        expected = model.booster_.predict(rows, start_iteration=model.n_iter_ - 1,
+                                          num_iteration=1, raw_score=True)
+    else:
+        expected = model.predict(rows, ntree_end=model.tree_count_) - model.predict(
+            rows, ntree_end=model.tree_count_ - 1
+        )
+
+    # Reconstruct each prediction solely from the exported node arrays.
+    leaves = []
+    for row in rows:
+        node = 0
+        while tree["children_left"][node] >= 0:
+            value = row[tree["feature"][node]]
+            threshold = tree["threshold"][node]
+            left = value < threshold if tree["xgboost_split"] else value <= threshold
+            node = tree["children_left"][node] if left else tree["children_right"][node]
+        leaves.append(node)
+    actual = np.asarray(tree["value"]).reshape(-1)[leaves]
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+
+
 def test_cpp_and_numba_local_decompositions_agree(fitted_regressor):
     if not cpp_available():
         pytest.skip("requires an installed C++ extension")

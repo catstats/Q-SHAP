@@ -79,8 +79,8 @@ jobs:
           python -m coverage run -m pytest "${test_args[@]}"
           # Exercise the reference implementation in Numba's interpreter/debug mode.
           NUMBA_DISABLE_JIT=1 python -m coverage run -m pytest \
-            "$GITHUB_WORKSPACE/tests/test_treeshap_compat.py" --import-mode=importlib \
-            -k test_cpp_and_numba_local_decompositions_agree
+            "$GITHUB_WORKSPACE/tests/test_treeshap_compat.py::test_cpp_and_numba_local_decompositions_agree" \
+            "$GITHUB_WORKSPACE/tests/test_single_leaf.py" --import-mode=importlib
           python -m coverage combine
           python -m coverage xml -o "$report_dir/python.xml"
           python -m coverage json -o "$report_dir/python.json"
