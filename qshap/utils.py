@@ -171,7 +171,8 @@ class tree_summary:
     default_left: object = None
     xgboost_split: bool = False
     lgb_missing_type: object = None
-    
+    roots: tuple = (0,)
+
 
 def _as_single_output_tree_values(value):
     values = np.asarray(value, dtype=np.float64)
@@ -203,18 +204,20 @@ def summarize_tree(tree):
     else:
         default_left = np.asarray(default_left, dtype=np.bool_)
     xgboost_split = bool(getattr(tree, "xgboost_split", False))
-    n = tree.n_node_samples[0]
+    # TreeSHAP conditions on fitted node cover, including sklearn training weights.
+    cover = getattr(tree, "weighted_n_node_samples", tree.n_node_samples)
+    n = cover[0]
     
     def traversal_summarize_tree(v):
         v_l, v_r = tree.children_left[v], tree.children_right[v]
-        n_v = tree.n_node_samples[v]
+        n_v = cover[v]
 
         init_prediction[v] = tree_value[v] * n_v/n
         
         if v_l < 0:  #leaf
             return
         else:
-            n_l, n_r = tree.n_node_samples[v_l], tree.n_node_samples[v_r]
+            n_l, n_r = cover[v_l], cover[v_r]
             sample_weight[v_l], sample_weight[v_r] = n_v/n_l, n_v/n_r
             traversal_summarize_tree(v_l)
             traversal_summarize_tree(v_r)
@@ -227,8 +230,38 @@ def summarize_tree(tree):
     return tree_summary(
         tree.children_left, tree.children_right, tree.feature, feature_uniq,
         tree.threshold, tree.max_depth, sample_weight, init_prediction,
-        tree_value, tree.n_node_samples, tree.node_count, default_left,
+        tree_value, cover, tree.node_count, default_left,
         xgboost_split, getattr(tree, "lgb_missing_type", None),
+    )
+
+
+def summarize_xgb_round(trees):
+    """Pool the round's leaves so the quadratic term includes cross-tree pairs."""
+    summaries = [summarize_tree(tree) for tree in trees]
+    if len(summaries) == 1:
+        return summaries[0]
+
+    counts = [tree.node_count for tree in summaries]
+    roots = tuple(np.cumsum([0] + counts[:-1]))
+
+    def combine(field):
+        return np.concatenate([getattr(tree, field) for tree in summaries])
+
+    def children(field):
+        parts = []
+        for tree, root in zip(summaries, roots):
+            child = getattr(tree, field)
+            parts.append(np.where(child >= 0, child + root, child))
+        return np.concatenate(parts)
+
+    return tree_summary(
+        children_left=children("children_left"), children_right=children("children_right"),
+        feature=combine("feature"), feature_uniq=np.unique(combine("feature_uniq")),
+        threshold=combine("threshold"), max_depth=max(tree.max_depth for tree in summaries),
+        sample_weight=combine("sample_weight"), init_prediction=combine("init_prediction"),
+        value=combine("value"), n_node_samples=combine("n_node_samples"),
+        node_count=sum(counts), default_left=combine("default_left"), xgboost_split=True,
+        roots=roots,
     )
 
 
@@ -342,13 +375,13 @@ def weight(x, summary_tree):
     
     met_feature = np.full(d, -1, dtype=int)
     
-    # begin traversal from root
-    traversal_weight(
-        x, 0, w, summary_tree.children_left, summary_tree.children_right,
-        summary_tree.feature, summary_tree.threshold, summary_tree.default_left,
-        summary_tree.xgboost_split, summary_tree.sample_weight, leaf_ind,
-        w_res, w_ind, 0, met_feature, getattr(summary_tree, "lgb_missing_type", None),
-    )
+    for root in getattr(summary_tree, "roots", (0,)):
+        traversal_weight(
+            x, root, w, summary_tree.children_left, summary_tree.children_right,
+            summary_tree.feature, summary_tree.threshold, summary_tree.default_left,
+            summary_tree.xgboost_split, summary_tree.sample_weight, leaf_ind,
+            w_res, w_ind, 0, met_feature, getattr(summary_tree, "lgb_missing_type", None),
+        )
     return w_res, w_ind
 
 
@@ -532,10 +565,18 @@ def _catboost_split_threshold(split_info):
     raise ValueError("Cannot find threshold/border in CatBoost split info")
 
 
-def _catboost_split_default_left(split_info, default_left_by_feature=None):
-    feature_index = int(split_info.get("float_feature_index", -1))
+def _catboost_split_default_left(split_info, default_left_by_feature=None, flat_feature_index=None):
     if default_left_by_feature is None:
         return True
+    if "float_feature_index" in split_info:
+        feature_index = int(split_info["float_feature_index"])
+    else:
+        # Missing policies are keyed by float feature, including for splits
+        # that refer directly to a column in the original input.
+        column = int(split_info["flat_feature_index"])
+        feature_index = column if flat_feature_index is None else next(
+            (index for index, flat in flat_feature_index.items() if flat == column), None
+        )
     return bool(default_left_by_feature.get(feature_index, True))
 
 
@@ -607,7 +648,7 @@ def catboost_oblivious_to_simple(
     )
     level_default_left = np.asarray(
         [
-            _catboost_split_default_left(split_info, default_left_by_feature)
+            _catboost_split_default_left(split_info, default_left_by_feature, flat_feature_index)
             for split_info in splits_topdown
         ],
         dtype=np.bool_,
@@ -734,7 +775,7 @@ def catboost_non_oblivious_to_simple(
         feature[node] = _catboost_split_feature(split_info, flat_feature_index)
         threshold[node] = _catboost_split_threshold(split_info)
         default_left[node] = _catboost_split_default_left(
-            split_info, default_left_by_feature
+            split_info, default_left_by_feature, flat_feature_index
         )
 
     for node in range(node_count - 1, -1, -1):

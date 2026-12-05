@@ -30,6 +30,7 @@ def catboost_global_loss_stats(explainer, X, y, compute_sd=True):
             rsq=stats["rsq"],
             loss_sum=stats["loss_sum"],
             loss_sumsq=stats["loss_sumsq"],
+            loss_m2=stats.get("loss_m2"),
             sd_rsq=stats["sd_rsq"],
             n=int(stats["n"]),
             sst=float(stats["sst"]),
@@ -43,6 +44,8 @@ def _catboost_global_loss_stats_python(explainer, X, y, compute_sd=True):
     X = catboost_float_features(X)
     y = np.asarray(y, dtype=np.float64).reshape(-1)
     n, p = X.shape
+    if n == 0 or n != len(y):
+        raise ValueError("X and y must have the same nonzero number of rows")
 
     cumulative_prediction = np.full(n, explainer.base_score, dtype=np.float64)
     loss_sum = np.zeros(p, dtype=np.float64)
@@ -79,12 +82,16 @@ def _catboost_global_loss_stats_python(explainer, X, y, compute_sd=True):
 
         cumulative_prediction += tree.value[num_internal + leaf_ids]
 
-    loss_sumsq = (
-        np.sum(total_loss * total_loss, axis=0) if compute_sd else None
-    )
+    loss_sumsq = loss_m2 = None
+    if compute_sd:
+        loss_sumsq = np.sum(total_loss * total_loss, axis=0)
+        total_loss -= total_loss[0].copy()
+        total_loss -= total_loss.mean(axis=0)
+        loss_m2 = np.einsum("ij,ij->j", total_loss, total_loss)
 
     return SimpleNamespace(
         loss_sum=loss_sum,
         loss_sumsq=loss_sumsq,
+        loss_m2=loss_m2,
         n=n,
     )

@@ -5,11 +5,88 @@ import pytest
 
 cb = pytest.importorskip("catboost")
 
-from qshap import gazer
+from qshap import catboost_cached_importance, gazer
 from qshap._backend import catboost_qshap_r2_fast_cpp, cpp_available
 from qshap.boosting_importance import fast_catboost_qshap_r2
-from qshap.catboost_backend import route_oblivious_leaves
+from qshap.catboost_backend import catboost_leaf_T0_T2, route_oblivious_leaves
 from qshap.catboost_cached_importance import _catboost_global_loss_stats_python
+
+
+def test_catboost_leaf_terms_and_direct_estimator_match_native_stump():
+    train = np.tile([[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]], (12, 1))
+    model = cb.CatBoostRegressor(
+        iterations=1, depth=1, learning_rate=1, random_strength=0,
+        bootstrap_type="No", thread_count=1, verbose=False, allow_writing_files=False,
+    ).fit(train, np.where(train[:, 0] > 0, 6., 2.))
+    rows = train[[0, 1, 0, 2, 3, 2, 3, 1]]
+    target = np.array([5., 3., 2., 8., 4., 5., 6., 1.])
+    pool = cb.Pool(rows)
+    pred = model.predict(pool)
+    native = model.get_feature_importance(pool, type="ShapValues", thread_count=1)
+    baseline = native[:, -1]
+    loss = np.column_stack(((target - pred)**2 - (target - baseline)**2, np.zeros(len(rows))))
+    expected_rsq = -loss.sum(axis=0) / np.sum((target - target.mean())**2)
+
+    explainer = gazer(model)
+    tree = explainer.catboost_res[0]
+    for i, leaf in enumerate(route_oblivious_leaves(rows, tree)):
+        t0, t2 = catboost_leaf_T0_T2(tree, leaf, 2)
+        expected_square = (pred[i] - explainer.base_score)**2 - (baseline[i] - explainer.base_score)**2
+        np.testing.assert_allclose(t0, native[i, :2], atol=1e-12)
+        np.testing.assert_allclose(t2, [expected_square, 0.], atol=1e-12)
+
+    fast = fast_catboost_qshap_r2(model, rows, target, compute_sd=False)
+    np.testing.assert_allclose(fast, expected_rsq, atol=1e-12)
+    per_row = explainer.rsq(rows, target[:, None], local=True, backend="cpp", progress_bar=False)
+    np.testing.assert_allclose(per_row.loss, loss, atol=1e-12)
+    with pytest.raises((ValueError, RuntimeError), match="inconsistent"):
+        fast_catboost_qshap_r2(model, rows, target[:-1], compute_sd=False)
+    with pytest.raises((ValueError, RuntimeError), match="number of dimensions"):
+        fast_catboost_qshap_r2(model, rows[:, 0], target, compute_sd=False)
+
+
+@pytest.mark.parametrize("use_cpp", [True, False], ids=["native", "python-fallback"])
+def test_catboost_sd_is_invariant_to_a_common_loss_offset(monkeypatch, use_cpp):
+    train = np.tile([[-1., 0.], [1., 0.]], (16, 1))
+    fit = cb.CatBoostRegressor(
+        iterations=1, depth=1, learning_rate=1, l2_leaf_reg=0, bootstrap_type="No",
+        random_strength=0, thread_count=1, verbose=False, allow_writing_files=False,
+    ).fit(train, train[:, 0])
+    rows = np.repeat(train[1:2], 7, axis=0)
+    delta = np.arange(-6., 7., 2.)
+    t0 = fit.get_feature_importance(cb.Pool(rows), type="ShapValues", thread_count=1)[0, :-1]
+    # In a single leaf each feature's row loss is a constant minus 2*y*T0.
+    sst = np.sum((delta - delta.mean())**2)
+    expected = 2 * np.abs(t0) * np.sqrt(len(rows)) * delta.std(ddof=1) / sst
+    explainer = gazer(fit)
+    if not use_cpp:
+        monkeypatch.setattr(catboost_cached_importance, "cpp_available", lambda: False)
+    for offset in (0., 1e9):
+        target = delta + offset
+        stats = fast_catboost_qshap_r2(explainer, rows, target)
+        np.testing.assert_allclose(stats.sd_rsq, expected, atol=1e-12)
+        local = explainer.rsq(rows, target, local=True, progress_bar=False)
+        np.testing.assert_allclose(stats.loss_sumsq, np.sum(local.loss**2, axis=0))
+        if use_cpp:
+            native = catboost_qshap_r2_fast_cpp(rows, target, explainer.catboost_res, explainer.base_score)
+            np.testing.assert_allclose(native["sd_rsq"], expected, atol=1e-12)
+    # The two target values are distinct in float64, but their exact mean
+    # is between adjacent representable values. The centered SST is 4.
+    narrow = np.array([0., 0., 2., 2.])
+    target = 1e16 + narrow
+    stats = fast_catboost_qshap_r2(explainer, rows[:4], target)
+    assert stats.sst == 4.
+    expected_sd = 2 * np.abs(t0) * np.sqrt(4) * narrow.std(ddof=1) / 4
+    np.testing.assert_allclose(stats.sd_rsq, expected_sd, atol=1e-12)
+    local = explainer.rsq(rows[:4], target, local=True, progress_bar=False)
+    np.testing.assert_allclose(local.local_rsq, -local.loss / 4.)
+    if use_cpp:
+        native = catboost_qshap_r2_fast_cpp(rows[:4], target, explainer.catboost_res, explainer.base_score)
+        assert native["sst"] == pytest.approx(4.)
+        np.testing.assert_allclose(native["sd_rsq"], expected_sd, atol=1e-12)
+    else:
+        with pytest.raises(ValueError, match="number of rows"):
+            fast_catboost_qshap_r2(explainer, rows, delta[:-1])
 
 
 def test_catboost_fast_rsq_matches_local_backend():

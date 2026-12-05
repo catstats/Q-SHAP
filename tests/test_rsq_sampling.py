@@ -110,3 +110,12 @@ def test_sampled_dataframe_preserves_rows_and_feature_names():
         np.testing.assert_allclose(getattr(actual, field), getattr(expected, field))
     with pytest.raises(ValueError, match="feature_names mismatch"):
         explainer.rsq(x[["b", "a", "c"]], y, nsample=6, progress_bar=False)
+
+
+def test_rsq_rejects_an_unrepresentable_response_sum_of_squares(evaluated_tree):
+    explainer, x, _ = evaluated_tree
+    y = np.resize(np.array([-1e308, 1e308]), len(x))
+    with pytest.raises(ValueError, match="finite, positive response sum of squares"):
+        explainer.rsq(x, y, progress_bar=False)
+    with pytest.raises(ValueError, match="at least two response"):
+        explainer.rsq(x[:1], y[:1], progress_bar=False)

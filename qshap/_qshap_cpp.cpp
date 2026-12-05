@@ -95,6 +95,7 @@ struct TreeArrays {
     const npy_int8 *lgb_missing_type;
     int node_count;
     int n_unique_features;
+    std::vector<int> roots{0};
 };
 
 inline bool tree_goes_left(double value, int node, const TreeArrays &tree) {
@@ -226,8 +227,10 @@ void compute_weight(
 
     std::vector<double> w(tree.node_count, 0.0);
     std::vector<int> met_feature(tree.node_count, -1);
-    traversal_weight(x_row, 0, 0, w, met_feature, tree, leaf_position,
-                     w_matrix, w_ind, n_features);
+    for (int root : tree.roots) {
+        traversal_weight(x_row, root, 0, w, met_feature, tree, leaf_position,
+                         w_matrix, w_ind, n_features);
+    }
 }
 
 std::string decision_signature(
@@ -407,7 +410,7 @@ TreeArrays make_tree_arrays(
     const ArrayRef &init_prediction,
     const ArrayRef &default_left,
     const ArrayRef &xgboost_split,
-    const ArrayRef &lgb_missing_type)
+    const ArrayRef &lgb_missing_type, PyObject *roots_obj)
 {
     require_ndim(children_left, 1, "children_left");
     require_ndim(children_right, 1, "children_right");
@@ -434,6 +437,21 @@ TreeArrays make_tree_arrays(
         throw std::runtime_error("lgb_missing_type must be empty or contain one mode per node");
     }
     TreeArrays tree;
+    if (roots_obj != Py_None) {
+        ArrayRef roots(roots_obj, NPY_INT64);
+        require_ndim(roots, 1, "roots");
+        const auto count = dim(roots, 0);
+        const auto *indices = as_int64(roots);
+        if (!count || indices[0] != 0) {
+            throw std::runtime_error("The first tree root must be zero");
+        }
+        for (npy_intp i = 1; i < count; ++i) {
+            if (indices[i] <= indices[i - 1] || indices[i] >= node_count) {
+                throw std::runtime_error("Tree roots must be increasing node indices");
+            }
+            tree.roots.push_back(static_cast<int>(indices[i]));
+        }
+    }
     tree.lgb_missing_type = dim(lgb_missing_type, 0) == 0 ? nullptr :
         static_cast<const npy_int8 *>(PyArray_DATA(lgb_missing_type.ptr));
     tree.children_left = as_int64(children_left);
@@ -842,11 +860,12 @@ PyObject *py_t2(PyObject *, PyObject *args) {
     PyObject *store_v_invc_obj = nullptr;
     PyObject *store_z_obj = nullptr;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOO", &x_obj, &children_left_obj,
+    PyObject *roots_obj = Py_None;
+    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOO|O", &x_obj, &children_left_obj,
                           &children_right_obj, &feature_obj, &feature_uniq_obj,
                           &threshold_obj, &sample_weight_obj, &init_prediction_obj,
                           &default_left_obj, &xgboost_split_obj, &lgb_missing_type_obj,
-                          &store_v_invc_obj, &store_z_obj)) {
+                          &store_v_invc_obj, &store_z_obj, &roots_obj)) {
         return nullptr;
     }
 
@@ -875,7 +894,7 @@ PyObject *py_t2(PyObject *, PyObject *args) {
                                                  feature_arr, feature_uniq_arr,
                                                  threshold_arr, sample_weight_arr,
                                                  init_prediction_arr, default_left_arr,
-                                                 xgboost_split_arr, lgb_missing_type_arr);
+                                                 xgboost_split_arr, lgb_missing_type_arr, roots_obj);
 
         std::vector<double> values = compute_t2_values(
             as_double(x_arr), n_samples, n_features, tree,
@@ -906,12 +925,13 @@ PyObject *py_loss_treeshap(PyObject *, PyObject *args) {
     PyObject *t0_obj = nullptr;
     double learning_rate = 1.0;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOOOO|d", &x_obj, &y_obj,
+    PyObject *roots_obj = Py_None;
+    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOOOO|dO", &x_obj, &y_obj,
                           &children_left_obj, &children_right_obj, &feature_obj,
                           &feature_uniq_obj, &threshold_obj, &sample_weight_obj,
                           &init_prediction_obj, &default_left_obj,
                           &xgboost_split_obj, &lgb_missing_type_obj, &store_v_invc_obj, &store_z_obj,
-                          &t0_obj, &learning_rate)) {
+                          &t0_obj, &learning_rate, &roots_obj)) {
         return nullptr;
     }
 
@@ -949,7 +969,7 @@ PyObject *py_loss_treeshap(PyObject *, PyObject *args) {
                                                  feature_arr, feature_uniq_arr,
                                                  threshold_arr, sample_weight_arr,
                                                  init_prediction_arr, default_left_arr,
-                                                 xgboost_split_arr, lgb_missing_type_arr);
+                                                 xgboost_split_arr, lgb_missing_type_arr, roots_obj);
 
         std::vector<double> values = compute_t2_values(
             as_double(x_arr), n_samples, n_features, tree,
@@ -1122,26 +1142,31 @@ PyObject *py_catboost_qshap_r2_fast(PyObject *, PyObject *args) {
                 loss_sum, total_loss_by_sample, compute_sd);
         }
 
+        std::vector<double> loss_m2;
         if (compute_sd) {
+            loss_m2.assign(n_features, 0.0);
+            std::vector<double> mean_offset(n_features, 0.0);
             for (int i = 0; i < n_samples; ++i) {
                 for (int j = 0; j < n_features; ++j) {
                     const double value = total_loss_by_sample[
                         static_cast<size_t>(i) * n_features + j];
-                    loss_sumsq[static_cast<size_t>(j)] += value * value;
+                    loss_sumsq[j] += value * value;
+                    // Accumulate the central moment around the first row's loss.
+                    const double shifted = value - total_loss_by_sample[j];
+                    const double delta = shifted - mean_offset[j];
+                    mean_offset[j] += delta / (i + 1);
+                    loss_m2[j] += delta * (shifted - mean_offset[j]);
                 }
             }
         }
 
-        double y_sum = 0.0;
-        for (int i = 0; i < n_samples; ++i) {
-            y_sum += y[i];
-        }
-        const double y_mean = y_sum / static_cast<double>(n_samples);
-
+        double mean_offset = 0.0;
         double sst = 0.0;
         for (int i = 0; i < n_samples; ++i) {
-            const double centered = y[i] - y_mean;
-            sst += centered * centered;
+            const double shifted = y[i] - y[0];
+            const double delta = shifted - mean_offset;
+            mean_offset += delta / (i + 1);
+            sst += delta * (shifted - mean_offset);
         }
         if (sst <= 0.0) {
             throw std::runtime_error("Cannot compute R2 decomposition when y has zero variance");
@@ -1189,32 +1214,20 @@ PyObject *py_catboost_qshap_r2_fast(PyObject *, PyObject *args) {
         }
 
         if (compute_sd) {
-            std::vector<double> sd_rsq(static_cast<size_t>(n_features),
-                                       std::numeric_limits<double>::quiet_NaN());
-            if (n_samples > 1) {
-                for (int j = 0; j < n_features; ++j) {
-                    const double sum = loss_sum[static_cast<size_t>(j)];
-                    const double sumsq = loss_sumsq[static_cast<size_t>(j)];
-                    const double var = std::max(
-                        (sumsq - (sum * sum) / static_cast<double>(n_samples)) /
-                            static_cast<double>(n_samples - 1),
-                        0.0);
-                    sd_rsq[static_cast<size_t>(j)] =
-                        std::sqrt(static_cast<double>(n_samples) * var) / sst;
-                }
+            std::vector<double> sd_rsq(n_features);
+            const double scale = static_cast<double>(n_samples) / (n_samples - 1);
+            for (int j = 0; j < n_features; ++j) {
+                sd_rsq[j] = std::sqrt(scale * loss_m2[j]) / sst;
             }
-
-            PyObject *loss_sumsq_obj = make_output_vector(loss_sumsq);
-            PyObject *sd_rsq_obj = make_output_vector(sd_rsq);
-            if (loss_sumsq_obj == nullptr || sd_rsq_obj == nullptr) {
-                Py_XDECREF(loss_sumsq_obj);
-                Py_XDECREF(sd_rsq_obj);
+            PyObjectRef raw_sumsq(make_output_vector(loss_sumsq));
+            PyObjectRef centered_sumsq(make_output_vector(loss_m2));
+            PyObjectRef sd(make_output_vector(sd_rsq));
+            if (!raw_sumsq.ptr || !centered_sumsq.ptr || !sd.ptr ||
+                PyDict_SetItemString(out.ptr, "loss_sumsq", raw_sumsq.ptr) < 0 ||
+                PyDict_SetItemString(out.ptr, "loss_m2", centered_sumsq.ptr) < 0 ||
+                PyDict_SetItemString(out.ptr, "sd_rsq", sd.ptr) < 0) {
                 return nullptr;
             }
-            PyDict_SetItemString(out.ptr, "loss_sumsq", loss_sumsq_obj);
-            PyDict_SetItemString(out.ptr, "sd_rsq", sd_rsq_obj);
-            Py_DECREF(loss_sumsq_obj);
-            Py_DECREF(sd_rsq_obj);
         } else {
             Py_INCREF(Py_None);
             PyDict_SetItemString(out.ptr, "loss_sumsq", Py_None);

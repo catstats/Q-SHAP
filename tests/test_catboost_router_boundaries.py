@@ -1,4 +1,7 @@
+from dataclasses import replace
+
 import numpy as np
+import pytest
 
 from qshap._backend import catboost_qshap_r2_fast_cpp
 from qshap.utils import catboost_oblivious_to_simple
@@ -39,3 +42,24 @@ def test_catboost_router_at_8_bit_bin_limit():
     np.testing.assert_array_equal(stats["loss_sum"], loss.sum(axis=0))
     np.testing.assert_array_equal(stats["loss_sumsq"], (loss**2).sum(axis=0))
     np.testing.assert_allclose(stats["rsq"], -loss.sum(axis=0) / ((y - y.mean())**2).sum())
+
+
+def test_catboost_fast_router_checks_tree_metadata_before_scoring():
+    tree = catboost_oblivious_to_simple(
+        {"splits": [{"float_feature_index": 0, "border": 0.}],
+         "leaf_values": [-1., 1.], "leaf_weights": [1., 1.]}
+    )
+    x = np.array([[-1.], [np.nan], [1.]])
+    y = np.array([1., 2., 3.])
+    other_direction = tree.default_left.copy()
+    other_direction[0] = not other_direction[0]
+    for trees, message in [
+        ([tree, replace(tree, default_left=other_direction)], "inconsistent NaN directions"),
+        ([replace(tree, threshold=np.full(tree.node_count, np.nan))], "split border"),
+        ([replace(tree, node_count=1)], "complete symmetric"),
+        ([replace(tree, value=tree.value[:-1])], "node_count entries"),
+    ]:
+        with pytest.raises(RuntimeError, match=message):
+            catboost_qshap_r2_fast_cpp(x, y, trees, 0.)
+    with pytest.raises(RuntimeError, match="zero variance"):
+        catboost_qshap_r2_fast_cpp(x, np.ones(len(x)), [tree], 0.)
