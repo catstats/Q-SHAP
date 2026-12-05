@@ -95,6 +95,7 @@ struct TreeArrays {
     const npy_int8 *lgb_missing_type;
     int node_count;
     int n_unique_features;
+    std::vector<int> roots{0};
 };
 
 inline bool tree_goes_left(double value, int node, const TreeArrays &tree) {
@@ -226,8 +227,10 @@ void compute_weight(
 
     std::vector<double> w(tree.node_count, 0.0);
     std::vector<int> met_feature(tree.node_count, -1);
-    traversal_weight(x_row, 0, 0, w, met_feature, tree, leaf_position,
-                     w_matrix, w_ind, n_features);
+    for (int root : tree.roots) {
+        traversal_weight(x_row, root, 0, w, met_feature, tree, leaf_position,
+                         w_matrix, w_ind, n_features);
+    }
 }
 
 std::string decision_signature(
@@ -407,7 +410,7 @@ TreeArrays make_tree_arrays(
     const ArrayRef &init_prediction,
     const ArrayRef &default_left,
     const ArrayRef &xgboost_split,
-    const ArrayRef &lgb_missing_type)
+    const ArrayRef &lgb_missing_type, PyObject *roots_obj)
 {
     require_ndim(children_left, 1, "children_left");
     require_ndim(children_right, 1, "children_right");
@@ -434,6 +437,21 @@ TreeArrays make_tree_arrays(
         throw std::runtime_error("lgb_missing_type must be empty or contain one mode per node");
     }
     TreeArrays tree;
+    if (roots_obj != Py_None) {
+        ArrayRef roots(roots_obj, NPY_INT64);
+        require_ndim(roots, 1, "roots");
+        const auto count = dim(roots, 0);
+        const auto *indices = as_int64(roots);
+        if (!count || indices[0] != 0) {
+            throw std::runtime_error("The first tree root must be zero");
+        }
+        for (npy_intp i = 1; i < count; ++i) {
+            if (indices[i] <= indices[i - 1] || indices[i] >= node_count) {
+                throw std::runtime_error("Tree roots must be increasing node indices");
+            }
+            tree.roots.push_back(static_cast<int>(indices[i]));
+        }
+    }
     tree.lgb_missing_type = dim(lgb_missing_type, 0) == 0 ? nullptr :
         static_cast<const npy_int8 *>(PyArray_DATA(lgb_missing_type.ptr));
     tree.children_left = as_int64(children_left);
@@ -842,11 +860,12 @@ PyObject *py_t2(PyObject *, PyObject *args) {
     PyObject *store_v_invc_obj = nullptr;
     PyObject *store_z_obj = nullptr;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOO", &x_obj, &children_left_obj,
+    PyObject *roots_obj = Py_None;
+    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOO|O", &x_obj, &children_left_obj,
                           &children_right_obj, &feature_obj, &feature_uniq_obj,
                           &threshold_obj, &sample_weight_obj, &init_prediction_obj,
                           &default_left_obj, &xgboost_split_obj, &lgb_missing_type_obj,
-                          &store_v_invc_obj, &store_z_obj)) {
+                          &store_v_invc_obj, &store_z_obj, &roots_obj)) {
         return nullptr;
     }
 
@@ -875,7 +894,7 @@ PyObject *py_t2(PyObject *, PyObject *args) {
                                                  feature_arr, feature_uniq_arr,
                                                  threshold_arr, sample_weight_arr,
                                                  init_prediction_arr, default_left_arr,
-                                                 xgboost_split_arr, lgb_missing_type_arr);
+                                                 xgboost_split_arr, lgb_missing_type_arr, roots_obj);
 
         std::vector<double> values = compute_t2_values(
             as_double(x_arr), n_samples, n_features, tree,
@@ -906,12 +925,13 @@ PyObject *py_loss_treeshap(PyObject *, PyObject *args) {
     PyObject *t0_obj = nullptr;
     double learning_rate = 1.0;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOOOO|d", &x_obj, &y_obj,
+    PyObject *roots_obj = Py_None;
+    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOOOO|dO", &x_obj, &y_obj,
                           &children_left_obj, &children_right_obj, &feature_obj,
                           &feature_uniq_obj, &threshold_obj, &sample_weight_obj,
                           &init_prediction_obj, &default_left_obj,
                           &xgboost_split_obj, &lgb_missing_type_obj, &store_v_invc_obj, &store_z_obj,
-                          &t0_obj, &learning_rate)) {
+                          &t0_obj, &learning_rate, &roots_obj)) {
         return nullptr;
     }
 
@@ -949,7 +969,7 @@ PyObject *py_loss_treeshap(PyObject *, PyObject *args) {
                                                  feature_arr, feature_uniq_arr,
                                                  threshold_arr, sample_weight_arr,
                                                  init_prediction_arr, default_left_arr,
-                                                 xgboost_split_arr, lgb_missing_type_arr);
+                                                 xgboost_split_arr, lgb_missing_type_arr, roots_obj);
 
         std::vector<double> values = compute_t2_values(
             as_double(x_arr), n_samples, n_features, tree,

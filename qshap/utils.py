@@ -171,7 +171,8 @@ class tree_summary:
     default_left: object = None
     xgboost_split: bool = False
     lgb_missing_type: object = None
-    
+    roots: tuple = (0,)
+
 
 def _as_single_output_tree_values(value):
     values = np.asarray(value, dtype=np.float64)
@@ -231,6 +232,36 @@ def summarize_tree(tree):
         tree.threshold, tree.max_depth, sample_weight, init_prediction,
         tree_value, cover, tree.node_count, default_left,
         xgboost_split, getattr(tree, "lgb_missing_type", None),
+    )
+
+
+def summarize_xgb_round(trees):
+    """Pool the round's leaves so the quadratic term includes cross-tree pairs."""
+    summaries = [summarize_tree(tree) for tree in trees]
+    if len(summaries) == 1:
+        return summaries[0]
+
+    counts = [tree.node_count for tree in summaries]
+    roots = tuple(np.cumsum([0] + counts[:-1]))
+
+    def combine(field):
+        return np.concatenate([getattr(tree, field) for tree in summaries])
+
+    def children(field):
+        parts = []
+        for tree, root in zip(summaries, roots):
+            child = getattr(tree, field)
+            parts.append(np.where(child >= 0, child + root, child))
+        return np.concatenate(parts)
+
+    return tree_summary(
+        children_left=children("children_left"), children_right=children("children_right"),
+        feature=combine("feature"), feature_uniq=np.unique(combine("feature_uniq")),
+        threshold=combine("threshold"), max_depth=max(tree.max_depth for tree in summaries),
+        sample_weight=combine("sample_weight"), init_prediction=combine("init_prediction"),
+        value=combine("value"), n_node_samples=combine("n_node_samples"),
+        node_count=sum(counts), default_left=combine("default_left"), xgboost_split=True,
+        roots=roots,
     )
 
 
@@ -344,13 +375,13 @@ def weight(x, summary_tree):
     
     met_feature = np.full(d, -1, dtype=int)
     
-    # begin traversal from root
-    traversal_weight(
-        x, 0, w, summary_tree.children_left, summary_tree.children_right,
-        summary_tree.feature, summary_tree.threshold, summary_tree.default_left,
-        summary_tree.xgboost_split, summary_tree.sample_weight, leaf_ind,
-        w_res, w_ind, 0, met_feature, getattr(summary_tree, "lgb_missing_type", None),
-    )
+    for root in getattr(summary_tree, "roots", (0,)):
+        traversal_weight(
+            x, root, w, summary_tree.children_left, summary_tree.children_right,
+            summary_tree.feature, summary_tree.threshold, summary_tree.default_left,
+            summary_tree.xgboost_split, summary_tree.sample_weight, leaf_ind,
+            w_res, w_ind, 0, met_feature, getattr(summary_tree, "lgb_missing_type", None),
+        )
     return w_res, w_ind
 
 

@@ -1,7 +1,6 @@
 import json
 import os
 import tempfile
-import warnings
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from numbers import Integral
 from types import SimpleNamespace
@@ -23,6 +22,7 @@ from qshap.utils import (
     store_complex_root,
     store_complex_v_invc,
     summarize_tree,
+    summarize_xgb_round,
     xgb_formatter,
 )
 
@@ -144,6 +144,7 @@ class gazer:
             self.max_depth = max_depth_xgb if max_depth_xgb is not None and max_depth_xgb > 0 else 6
 
             model_data = _save_model_json(model, package_name="xgboost")
+            self.xgb_round_ptr = self._xgb_round_boundaries(model_data)
             base_score = model_data["learner"]["learner_model_param"]["base_score"]
             if isinstance(base_score, str):
                 base_score = base_score.replace("[", "").replace("]", "")
@@ -172,6 +173,22 @@ class gazer:
         self.store_v_invc = store_complex_v_invc(self.max_depth * 2)
         self.store_z = store_complex_root(self.max_depth * 2)
         
+    def _xgb_round_boundaries(self, model_data):
+        learner = model_data["learner"]
+        params = learner["learner_model_param"]
+        if int(params.get("num_target", 1)) > 1 or int(params.get("num_class", 0)) > 1:
+            raise ValueError("Q-SHAP requires a single-output XGBoost regressor")
+        model = learner["gradient_booster"]["model"]
+        count = len(model["trees"])
+        rounds = self.model.get_booster().num_boosted_rounds()
+        ptr = model.get("iteration_indptr")
+        if ptr is None and rounds > 0 and count > 0 and count % rounds == 0:
+            ptr = range(0, count + 1, count // rounds)
+        if (ptr is None or len(ptr) != rounds + 1 or ptr[0] != 0 or ptr[-1] != count
+                or any(a >= b for a, b in zip(ptr, ptr[1:]))):
+            raise ValueError("Invalid XGBoost tree boundaries for boosting rounds")
+        return tuple(ptr)
+
     def _parse_lightgbm_trees(self):
         booster = self.model.booster_
         return lgb_formatter(booster.trees_to_dataframe(), self.max_depth,
@@ -183,6 +200,10 @@ class gazer:
         if (getattr(self, "model_kind", None) == "lightgbm"
                 and getattr(self.lgb_res[0], "lgb_missing_type", None) is None):
             self.lgb_res = self._parse_lightgbm_trees()
+        elif getattr(self, "model_kind", None) == "xgboost" and not hasattr(self, "xgb_round_ptr"):
+            self.xgb_round_ptr = self._xgb_round_boundaries(
+                _save_model_json(self.model, package_name="xgboost")
+            )
 
     def get_tree(self, tree=0):
         """Return the parsed fields of one tree.
@@ -306,32 +327,23 @@ class gazer:
         # XGBOOST 
         elif self.model_kind == "xgboost":
 
-            xgb_booster = model.get_booster()           
-            xgb_res = self.xgb_res
-            num_tree = len(xgb_res)
-
-            warnings.filterwarnings("ignore", module="xgb")
-
+            booster = model.get_booster()
+            dmatrix = xgboost.DMatrix(x)
+            if dmatrix.feature_names is None and booster.feature_names is not None:
+                dmatrix.feature_names = booster.feature_names
             loss = np.zeros_like(x, dtype=np.float64)
             cumulative_prediction = np.full(x.shape[0], self.base_score, dtype=np.float64)
-            xgb_dmatrix = xgboost.DMatrix(x)
-            if xgb_dmatrix.feature_names is None and xgb_booster.feature_names is not None:
-                xgb_dmatrix.feature_names = xgb_booster.feature_names
-            
-            iterator = tqdm(range(num_tree)) if progress_bar else range(num_tree)
-
-            for i in iterator:
-                # get summary_tree first 
-                res = y - cumulative_prediction
-                
-                summary_tree = summarize_tree(xgb_res[i])
-                tree_booster = xgb_booster[i]
-                explainer = shap.TreeExplainer(tree_booster)
-                
-                # learning rate is different
-                loss += loss_treeshap(x, res, summary_tree, store_v_invc, store_z, explainer, 1, backend=backend)
-                tree_pred = tree_booster.predict(xgb_dmatrix, output_margin=True) - self.base_score
-                cumulative_prediction += tree_pred
+            rounds = range(len(self.xgb_round_ptr) - 1)
+            for i in tqdm(rounds) if progress_bar else rounds:
+                start, end = self.xgb_round_ptr[i:i + 2]
+                summary = summarize_xgb_round(self.xgb_res[start:end])
+                round_model = booster[i]
+                shap_values = round_model.predict(dmatrix, pred_contribs=True)
+                loss += loss_from_tree_contributions(
+                    x, y - cumulative_prediction, summary, store_v_invc, store_z,
+                    shap_values[:, :-1], backend=backend,
+                )
+                cumulative_prediction += round_model.predict(dmatrix, output_margin=True) - self.base_score
 
         # LightGBM
         elif self.model_kind == "lightgbm":

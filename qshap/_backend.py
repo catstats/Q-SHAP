@@ -89,6 +89,7 @@ def t2_cpp(x, summary_tree, store_v_invc, store_z):
         *summary_tree_arrays(summary_tree),
         np.asarray(store_v_invc, dtype=np.complex128, order="C"),
         np.asarray(store_z, dtype=np.complex128, order="C"),
+        getattr(summary_tree, "roots", None),
     )
 
 
@@ -101,6 +102,7 @@ def loss_treeshap_cpp(x, y, summary_tree, store_v_invc, store_z, t0_x, learning_
         np.asarray(store_z, dtype=np.complex128, order="C"),
         t0_x,
         learning_rate,
+        getattr(summary_tree, "roots", None),
     )
 
 
