@@ -25,6 +25,21 @@ def _as_catboost_explainer(model):
     )
 
 
+def _response_mean_sst(y):
+    if len(y) < 2:
+        raise ValueError("R2 decomposition requires at least two response values")
+    if not np.isfinite(y).all():
+        raise ValueError("R2 decomposition requires finite response values")
+    # The mean of repeated decimal values can round away from that value.
+    if np.all(y == y[0]):
+        raise ValueError("Cannot compute R2 decomposition when y has zero variance")
+    mean = np.mean(y)
+    sst = np.sum((y - mean) ** 2)
+    if not np.isfinite(sst) or sst <= 0:
+        raise ValueError("R2 decomposition requires a finite, positive response sum of squares")
+    return mean, sst
+
+
 def fast_catboost_qshap_r2(model, X, y, compute_sd=True):
     """Compute global CatBoost feature-specific R_j^2 without local loss matrix."""
     explainer = _as_catboost_explainer(model)
@@ -34,10 +49,8 @@ def fast_catboost_qshap_r2(model, X, y, compute_sd=True):
             "Use gazer(model).rsq(...) for Depthwise or Lossguide models."
         )
     y = np.asarray(y, dtype=np.float64).reshape(-1)
+    _, sst = _response_mean_sst(y)
     stats = catboost_global_loss_stats(explainer, X, y, compute_sd=compute_sd)
-    sst = float(np.sum((y - np.mean(y)) ** 2))
-    if sst <= 0:
-        raise ValueError("Cannot compute R2 decomposition when y has zero variance")
     rsq = -stats.loss_sum / sst
     if not compute_sd:
         return rsq
