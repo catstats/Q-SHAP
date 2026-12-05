@@ -13,6 +13,8 @@
   <a href="https://pypi.org/project/qshap/#meta"><img src="https://img.shields.io/pypi/pyversions/qshap" alt="Supported Python versions"></a>
   <a href="https://pepy.tech/project/qshap"><img src="https://static.pepy.tech/badge/qshap" alt="Total PyPI downloads"></a>
   <a href="https://github.com/catstats/Q-SHAP/actions/workflows/python-compat.yml"><img src="https://github.com/catstats/Q-SHAP/actions/workflows/python-compat.yml/badge.svg" alt="Python compatibility checks"></a>
+  <a href="https://github.com/catstats/Q-SHAP/actions/workflows/python-compat.yml"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcatstats%2FQ-SHAP%2Fcoverage-badges%2Fpython-badge.json" alt="Python line coverage"></a>
+  <a href="https://github.com/catstats/Q-SHAP/actions/workflows/python-compat.yml"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcatstats%2FQ-SHAP%2Fcoverage-badges%2Fcpp-badge.json" alt="C++ line coverage"></a>
   <a href="https://github.com/catstats/Q-SHAP/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-GPL%20v2-6254bf" alt="License: GPL v2"></a>
   <a href="https://github.com/catstats/Q-SHAP/blob/master/docs/index.rst"><img src="https://img.shields.io/badge/docs-Python-2875cb" alt="Python documentation"></a>
   <a href="https://arxiv.org/abs/2608.24104v2"><img src="https://img.shields.io/badge/arXiv-software%20paper-b02071" alt="Software paper on arXiv"></a>
