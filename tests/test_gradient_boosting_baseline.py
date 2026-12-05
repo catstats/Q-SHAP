@@ -39,7 +39,7 @@ def test_first_residual_uses_fitted_initializer(trees, rate, weights, init):
     explainer = gazer(model)
     expected = reference(initial)
     for backend in ("cpp", "numba"):
-        result = explainer.rsq(x, y, local=True, backend=backend, progress_bar=False)
+        result = explainer.rsq(x, y, local=True, backend=backend)
         np.testing.assert_allclose(result.loss[:, 0], expected, atol=1e-12)
         np.testing.assert_array_equal(result.loss[:, 1], 0.)
         np.testing.assert_allclose(result.rsq[0], -expected.sum() / np.sum((y - y.mean())**2))
