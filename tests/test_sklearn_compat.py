@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from sklearn.datasets import make_regression
 from sklearn.tree import DecisionTreeRegressor
 
@@ -20,6 +21,26 @@ def test_summarize_tree_accepts_current_sklearn_value_shape():
     assert summary.value.ndim == 1
     assert summary.value.shape == (model.tree_.node_count,)
     np.testing.assert_allclose(summary.value, np.squeeze(model.tree_.value))
+
+
+@pytest.mark.parametrize("weights", [[1, 1, 1, 1], [1, 1, 3, 3], [.25, .25, .75, .75]])
+@pytest.mark.parametrize("backend", ["cpp", "numba"])
+def test_tree_loss_uses_fitted_node_weights(weights, backend):
+    x = np.array([[-1.], [-1.], [1.], [1.]])
+    train_y = np.array([0., 0., 2., 2.])
+    y = np.array([0., 0., 3., 3.])
+    model = DecisionTreeRegressor(max_depth=1, random_state=7).fit(
+        x, train_y, sample_weight=weights
+    )
+
+    # With a single split feature, its contribution is the entire change in loss.
+    baseline = np.average(train_y, weights=weights)
+    expected_loss = (y - model.predict(x))**2 - (y - baseline)**2
+    expected_local = -expected_loss / np.sum((y - y.mean())**2)
+    result = gazer(model).rsq(x, y, local=True, backend=backend, progress_bar=False)
+    np.testing.assert_allclose(result.loss[:, 0], expected_loss, atol=1e-12)
+    np.testing.assert_allclose(result.local_rsq[:, 0], expected_local, atol=1e-12)
+    np.testing.assert_allclose(result.rsq, [expected_local.sum()], atol=1e-12)
 
 
 def test_sklearn_decision_tree_rsq_smoke():

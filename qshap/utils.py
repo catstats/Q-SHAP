@@ -203,18 +203,20 @@ def summarize_tree(tree):
     else:
         default_left = np.asarray(default_left, dtype=np.bool_)
     xgboost_split = bool(getattr(tree, "xgboost_split", False))
-    n = tree.n_node_samples[0]
+    # TreeSHAP conditions on fitted node cover, including sklearn training weights.
+    cover = getattr(tree, "weighted_n_node_samples", tree.n_node_samples)
+    n = cover[0]
     
     def traversal_summarize_tree(v):
         v_l, v_r = tree.children_left[v], tree.children_right[v]
-        n_v = tree.n_node_samples[v]
+        n_v = cover[v]
 
         init_prediction[v] = tree_value[v] * n_v/n
         
         if v_l < 0:  #leaf
             return
         else:
-            n_l, n_r = tree.n_node_samples[v_l], tree.n_node_samples[v_r]
+            n_l, n_r = cover[v_l], cover[v_r]
             sample_weight[v_l], sample_weight[v_r] = n_v/n_l, n_v/n_r
             traversal_summarize_tree(v_l)
             traversal_summarize_tree(v_r)
@@ -227,7 +229,7 @@ def summarize_tree(tree):
     return tree_summary(
         tree.children_left, tree.children_right, tree.feature, feature_uniq,
         tree.threshold, tree.max_depth, sample_weight, init_prediction,
-        tree_value, tree.n_node_samples, tree.node_count, default_left,
+        tree_value, cover, tree.node_count, default_left,
         xgboost_split, getattr(tree, "lgb_missing_type", None),
     )
 
