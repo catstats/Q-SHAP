@@ -92,11 +92,24 @@ struct TreeArrays {
     const double *init_prediction;
     const long long *default_left;
     bool xgboost_split;
+    const npy_int8 *lgb_missing_type;
     int node_count;
     int n_unique_features;
 };
 
 inline bool tree_goes_left(double value, int node, const TreeArrays &tree) {
+    if (tree.lgb_missing_type != nullptr) {
+        // Match dense LightGBM input conversion and NumericalDecision.
+        enum MissingType { None = 0, Zero = 1, NaN = 2 };
+        const auto mode = tree.lgb_missing_type[node];
+        if (std::abs(value) <= 1e-35f || (mode != NaN && std::isnan(value))) {
+            value = 0.0;
+        }
+        if (std::isnan(value) || (mode == Zero && value == 0.0)) {
+            return tree.default_left[node] != 0;
+        }
+        return value <= tree.threshold[node];
+    }
     if (std::isnan(value)) {
         return tree.default_left[node] != 0;
     }
@@ -393,7 +406,8 @@ TreeArrays make_tree_arrays(
     const ArrayRef &sample_weight,
     const ArrayRef &init_prediction,
     const ArrayRef &default_left,
-    const ArrayRef &xgboost_split)
+    const ArrayRef &xgboost_split,
+    const ArrayRef &lgb_missing_type)
 {
     require_ndim(children_left, 1, "children_left");
     require_ndim(children_right, 1, "children_right");
@@ -404,6 +418,7 @@ TreeArrays make_tree_arrays(
     require_ndim(init_prediction, 1, "init_prediction");
     require_ndim(default_left, 1, "default_left");
     require_ndim(xgboost_split, 1, "xgboost_split");
+    require_ndim(lgb_missing_type, 1, "lgb_missing_type");
 
     const int node_count = static_cast<int>(dim(children_left, 0));
     if (dim(children_right, 0) != node_count || dim(feature, 0) != node_count ||
@@ -415,7 +430,12 @@ TreeArrays make_tree_arrays(
         throw std::runtime_error("xgboost_split must contain one value");
     }
 
+    if (dim(lgb_missing_type, 0) != 0 && dim(lgb_missing_type, 0) != node_count) {
+        throw std::runtime_error("lgb_missing_type must be empty or contain one mode per node");
+    }
     TreeArrays tree;
+    tree.lgb_missing_type = dim(lgb_missing_type, 0) == 0 ? nullptr :
+        static_cast<const npy_int8 *>(PyArray_DATA(lgb_missing_type.ptr));
     tree.children_left = as_int64(children_left);
     tree.children_right = as_int64(children_right);
     tree.feature = as_int64(feature);
@@ -818,13 +838,14 @@ PyObject *py_t2(PyObject *, PyObject *args) {
     PyObject *init_prediction_obj = nullptr;
     PyObject *default_left_obj = nullptr;
     PyObject *xgboost_split_obj = nullptr;
+    PyObject *lgb_missing_type_obj = nullptr;
     PyObject *store_v_invc_obj = nullptr;
     PyObject *store_z_obj = nullptr;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOO", &x_obj, &children_left_obj,
+    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOO", &x_obj, &children_left_obj,
                           &children_right_obj, &feature_obj, &feature_uniq_obj,
                           &threshold_obj, &sample_weight_obj, &init_prediction_obj,
-                          &default_left_obj, &xgboost_split_obj,
+                          &default_left_obj, &xgboost_split_obj, &lgb_missing_type_obj,
                           &store_v_invc_obj, &store_z_obj)) {
         return nullptr;
     }
@@ -840,6 +861,7 @@ PyObject *py_t2(PyObject *, PyObject *args) {
         ArrayRef init_prediction_arr(init_prediction_obj, NPY_DOUBLE);
         ArrayRef default_left_arr(default_left_obj, NPY_INT64);
         ArrayRef xgboost_split_arr(xgboost_split_obj, NPY_INT64);
+        ArrayRef lgb_missing_type_arr(lgb_missing_type_obj, NPY_INT8);
         ArrayRef store_v_invc_arr(store_v_invc_obj, NPY_COMPLEX128);
         ArrayRef store_z_arr(store_z_obj, NPY_COMPLEX128);
 
@@ -853,7 +875,7 @@ PyObject *py_t2(PyObject *, PyObject *args) {
                                                  feature_arr, feature_uniq_arr,
                                                  threshold_arr, sample_weight_arr,
                                                  init_prediction_arr, default_left_arr,
-                                                 xgboost_split_arr);
+                                                 xgboost_split_arr, lgb_missing_type_arr);
 
         std::vector<double> values = compute_t2_values(
             as_double(x_arr), n_samples, n_features, tree,
@@ -878,16 +900,17 @@ PyObject *py_loss_treeshap(PyObject *, PyObject *args) {
     PyObject *init_prediction_obj = nullptr;
     PyObject *default_left_obj = nullptr;
     PyObject *xgboost_split_obj = nullptr;
+    PyObject *lgb_missing_type_obj = nullptr;
     PyObject *store_v_invc_obj = nullptr;
     PyObject *store_z_obj = nullptr;
     PyObject *t0_obj = nullptr;
     double learning_rate = 1.0;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOOO|d", &x_obj, &y_obj,
+    if (!PyArg_ParseTuple(args, "OOOOOOOOOOOOOOO|d", &x_obj, &y_obj,
                           &children_left_obj, &children_right_obj, &feature_obj,
                           &feature_uniq_obj, &threshold_obj, &sample_weight_obj,
                           &init_prediction_obj, &default_left_obj,
-                          &xgboost_split_obj, &store_v_invc_obj, &store_z_obj,
+                          &xgboost_split_obj, &lgb_missing_type_obj, &store_v_invc_obj, &store_z_obj,
                           &t0_obj, &learning_rate)) {
         return nullptr;
     }
@@ -904,6 +927,7 @@ PyObject *py_loss_treeshap(PyObject *, PyObject *args) {
         ArrayRef init_prediction_arr(init_prediction_obj, NPY_DOUBLE);
         ArrayRef default_left_arr(default_left_obj, NPY_INT64);
         ArrayRef xgboost_split_arr(xgboost_split_obj, NPY_INT64);
+        ArrayRef lgb_missing_type_arr(lgb_missing_type_obj, NPY_INT8);
         ArrayRef store_v_invc_arr(store_v_invc_obj, NPY_COMPLEX128);
         ArrayRef store_z_arr(store_z_obj, NPY_COMPLEX128);
         ArrayRef t0_arr(t0_obj, NPY_DOUBLE);
@@ -925,7 +949,7 @@ PyObject *py_loss_treeshap(PyObject *, PyObject *args) {
                                                  feature_arr, feature_uniq_arr,
                                                  threshold_arr, sample_weight_arr,
                                                  init_prediction_arr, default_left_arr,
-                                                 xgboost_split_arr);
+                                                 xgboost_split_arr, lgb_missing_type_arr);
 
         std::vector<double> values = compute_t2_values(
             as_double(x_arr), n_samples, n_features, tree,

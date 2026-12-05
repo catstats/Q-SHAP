@@ -68,6 +68,7 @@ def summary_tree_arrays(summary_tree):
     default_left = summary_tree.default_left
     if default_left is None:
         default_left = np.zeros(len(summary_tree.children_left), dtype=np.int64)
+    lgb_missing_type = getattr(summary_tree, "lgb_missing_type", None)
     return (
         np.asarray(summary_tree.children_left, dtype=np.int64),
         np.asarray(summary_tree.children_right, dtype=np.int64),
@@ -78,6 +79,7 @@ def summary_tree_arrays(summary_tree):
         np.asarray(summary_tree.init_prediction, dtype=np.float64),
         np.asarray(default_left, dtype=np.int64),
         np.asarray([bool(summary_tree.xgboost_split)], dtype=np.int64),
+        np.asarray([] if lgb_missing_type is None else lgb_missing_type, dtype=np.int8),
     )
 
 

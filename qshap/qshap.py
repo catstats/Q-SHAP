@@ -103,11 +103,17 @@ def loss_treeshap(x, y, summary_tree, store_v_invc, store_z, explainer, learning
     """
 
     x = as_2d_float64(x)
+    return loss_from_tree_contributions(
+        x, y, summary_tree, store_v_invc, store_z, explainer.shap_values(x), learning_rate, backend
+    )
+
+
+def loss_from_tree_contributions(x, y, summary_tree, store_v_invc, store_z, t0_x,
+                                 learning_rate=1, backend="auto"):
+    """Combine first-order contributions with the quadratic term for one tree."""
+    x = as_2d_float64(x)
     y = as_target_vector(y, x.shape[0])
-
-    # direct call from shap
-    T0_x = as_t0_matrix(explainer.shap_values(x))
-
+    T0_x = as_t0_matrix(t0_x)
     if should_use_cpp(backend):
         return loss_treeshap_cpp(x, y, summary_tree, store_v_invc, store_z, T0_x, learning_rate)
 
