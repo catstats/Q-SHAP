@@ -34,8 +34,8 @@ def test_parallel_completion_preserves_local_row_order(monkeypatch):
         def __exit__(self, *args):
             pass
 
-        def submit(self, function, x, y, mean, progress, backend):
-            assert mean == 2.5  # Global mean, not the mean of a chunk.
+        def submit(self, function, x, y, *, progress_bar, backend):
+            assert not progress_bar
             future = Future()
             future.set_result(x.copy())
             return future
