@@ -1,7 +1,7 @@
 Public Python API
 =================
 
-The package exports ``gazer`` and ``vis``. Arrays use the training feature
+The package exports ``gazer``, ``qshap_result``, and ``vis``. Arrays use the training feature
 order; tree and observation indices are zero-based. Internal modules and the
 compiled extension are implementation details.
 
@@ -15,6 +15,12 @@ Examples: :doc:`examples/global_rsq`, :doc:`examples/local_contributions`,
 
 .. autoclass:: qshap.gazer
    :members: get_tree, loss, rsq, gcorr
+
+Decomposition results
+---------------------
+
+.. autoclass:: qshap.qshap_result
+   :members: total_rsq, summary, plot
 
 Visualization
 -------------

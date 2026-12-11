@@ -23,8 +23,9 @@ Compute the decomposition
 -------------------------
 
 Create an explainer once and pass the feature matrix and response to
-:py:meth:`qshap.gazer.rsq`. The returned vector follows the original column
-order. The script prints its sum alongside the fitted model's R-squared.
+:py:meth:`qshap.gazer.rsq`. Its named result keeps the contribution vector
+in the original column order. The script prints its sum and the fitted
+model's R-squared.
 
 .. literalinclude:: scripts/global_rsq.py
    :language: python

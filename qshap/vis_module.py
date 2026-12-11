@@ -53,6 +53,8 @@ class vis:
         feature limit must leave at least one value to display.
         """
         
+        if label is None:
+            label = getattr(x, "feature_names", None)
         x = np.asarray(x, dtype=float)
         if x.ndim != 1 or not x.size or not np.all(np.isfinite(x)):
             raise ValueError("x must be a nonempty, finite one-dimensional vector")

@@ -2,8 +2,7 @@ import json
 import os
 import tempfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from numbers import Integral
-from types import SimpleNamespace
+from numbers import Integral, Real
 
 import numpy as np
 import shap
@@ -14,6 +13,7 @@ from tqdm.auto import tqdm
 from qshap.boosting_importance import _response_mean_sst, fast_catboost_qshap_r2
 from qshap.catboost_backend import catboost_float_features, route_tree_leaf_nodes
 from qshap.qshap import loss_from_tree_contributions, loss_treeshap
+from qshap.result import qshap_result
 from qshap.utils import (
     catboost_formatter,
     divide_chunks,
@@ -98,6 +98,22 @@ def _save_model_json(model, *, package_name):
         if os.path.exists(model_filename):
             os.remove(model_filename)
 
+
+def _catboost_training_feature_names(model, model_data):
+    names = tuple(model.feature_names_ or ())
+    features = model_data.get("features_info", {}).get("float_features", ())
+    explicit_names = {
+        feature.get("flat_feature_index"): feature.get("feature_id")
+        for feature in features
+    }
+    # CatBoost fills unnamed columns with strings such as "0" in feature_names_.
+    if (names and len(features) == len(names) == len(set(names))
+            and all(name and explicit_names.get(index) == name
+                    for index, name in enumerate(names))):
+        return names
+    return None
+
+
 class gazer:
     """Prepare a fitted regression tree model for Q-SHAP.
 
@@ -165,6 +181,7 @@ class gazer:
             self.model_kind = "catboost"
             model_data = _save_model_json(model, package_name="catboost")
             self.catboost_is_symmetric = "oblivious_trees" in model_data
+            self._catboost_training_names = _catboost_training_feature_names(model, model_data)
             self.catboost_res, self.base_score, self.max_depth = catboost_formatter(model_data)
             self.catboost_shap_res = simple_trees_to_shap_models(self.catboost_res)
 
@@ -214,6 +231,52 @@ class gazer:
             self.xgb_round_ptr = self._xgb_round_boundaries(
                 _save_model_json(self.model, package_name="xgboost")
             )
+        elif state.get("model_kind") == "catboost" and "_catboost_training_names" not in state:
+            model_data = _save_model_json(self.model, package_name="catboost")
+            self._catboost_training_names = _catboost_training_feature_names(self.model, model_data)
+
+    def _prepare_data(self, x, y):
+        columns = getattr(x, "columns", None)
+        try:
+            x = np.asarray(x, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("x must be a two-dimensional numeric feature matrix") from exc
+        if x.ndim != 2 or 0 in x.shape or np.isinf(x).any():
+            raise ValueError("x must be a nonempty two-dimensional numeric matrix without infinities")
+
+        try:
+            y = np.asarray(y, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("y must be a numeric vector with one value per row of x") from exc
+        if y.ndim == 2 and y.shape[1] == 1:
+            y = y[:, 0]
+        if y.shape != (len(x),):
+            raise ValueError("y must have one value per row of x")
+
+        model = getattr(self, "model", None)
+        n_features = getattr(model, "n_features_in_", None)
+        # A loaded CatBoost model may report zero when this metadata is absent.
+        if n_features and x.shape[1] != n_features:
+            raise ValueError(f"x has {x.shape[1]} columns, but the fitted model requires {n_features}")
+
+        training_names = getattr(model, "feature_names_in_", None)
+        if self.model_kind == "xgboost":
+            training_names = model.get_booster().feature_names
+        elif self.model_kind == "catboost" and columns is not None:
+            training_names = self._catboost_training_names
+        if columns is not None:
+            names = tuple(map(str, columns))
+            if training_names is not None and names != tuple(map(str, training_names)):
+                raise ValueError("feature_names mismatch: x columns must match the fitted model's training order")
+        elif training_names is not None:
+            names = tuple(map(str, training_names))
+        elif self.model_kind == "catboost" and len(model.feature_names_ or ()) == x.shape[1]:
+            names = tuple(model.feature_names_)
+        elif self.model_kind == "lightgbm":
+            names = tuple(model.feature_name_)
+        else:
+            names = tuple(f"Feature_{index + 1}" for index in range(x.shape[1]))
+        return x, y, names
 
     def get_tree(self, tree=0):
         """Return the parsed fields of one tree.
@@ -242,6 +305,8 @@ class gazer:
         TypeError
             If the tree index cannot be used for sequence indexing.
         """
+        if isinstance(tree, bool) or not isinstance(tree, Integral):
+            raise TypeError("tree must be an integer index")
         if self.model_kind == "sklearn_tree":
             trees = [self.model.tree_]
         elif self.model_kind == "sklearn_gbdt":
@@ -252,6 +317,8 @@ class gazer:
             trees = self.lgb_res
         else:
             trees = self.catboost_res
+        if not -len(trees) <= tree < len(trees):
+            raise IndexError(f"tree index {tree} is out of range for {len(trees)} trees")
         parsed_tree = trees[tree]
         fields = (
             "children_left", "children_right", "feature", "threshold",
@@ -299,7 +366,15 @@ class gazer:
         RuntimeError
             If ``backend="cpp"`` is requested but the extension cannot load.
         """
-        max_depth = self.max_depth
+        x, y, _ = self._prepare_data(x, y)
+        if not np.isfinite(y).all():
+            raise ValueError("loss requires finite response values")
+        if not isinstance(progress_bar, (bool, np.bool_)):
+            raise TypeError("progress_bar must be a boolean")
+        if backend not in ("auto", "cpp", "numba"):
+            raise ValueError("backend must be one of 'auto', 'cpp', or 'numba'")
+        if y_mean_ori is not None and (not isinstance(y_mean_ori, Real) or not np.isfinite(y_mean_ori)):
+            raise ValueError("y_mean_ori must be a finite numeric scalar")
         model = self.model
         store_v_invc = self.store_v_invc 
         store_z = self.store_z
@@ -405,7 +480,8 @@ class gazer:
         Parameters
         ----------
         x : numpy.ndarray or pandas.DataFrame of shape (n_samples, n_features)
-            Numeric feature matrix in the fitted model's column order.
+            Numeric features in training order. Data frame column names
+            label the result. For an array, model names are used when available.
         y : numpy.ndarray or pandas.Series of shape (n_samples,)
             Numeric responses corresponding by position to the rows of ``x``.
         loss_out : bool, optional
@@ -428,17 +504,16 @@ class gazer:
             extension when available and warns before falling back to Numba.
             ``cpp`` requires the extension; ``numba`` uses the reference backend.
         local : bool or None, optional
-            Alias overriding ``loss_out`` when supplied. ``True`` returns global
-            values and both local matrices; defaults to None.
+            Alias overriding ``loss_out`` when supplied. ``True`` includes both
+            local matrices in the result; defaults to None.
 
         Returns
         -------
-        numpy.ndarray of shape (n_features,) or types.SimpleNamespace
-            Global feature R-squared values when local output is disabled. Otherwise,
-            the namespace has ``rsq`` (feature vector), ``loss`` (raw n-by-p loss
-            contributions), and ``local_rsq = -loss / SST`` (n-by-p). Column sums
-            of ``local_rsq`` equal ``rsq``. Row order is preserved without sampling;
-            with sampling it follows the sampled rows.
+        qshap_result
+            Named global feature contributions with printing, summary, and
+            plotting methods. With local output, ``loss`` contains the raw
+            loss contributions and ``local_rsq = -loss / SST``; column sums
+            equal ``rsq``. Rows follow the input or sampled row order.
 
         Raises
         ------
@@ -462,14 +537,14 @@ class gazer:
         Parallel processes can cost more than serial computation for small datasets.
         """
 
-        if local is not None:
-            loss_out = bool(local)
-        
-        y = np.asarray(y, dtype=np.float64)
-        if y.ndim == 2 and y.shape[1] == 1:
-            y = y[:, 0]
-        if y.shape != (len(x),):
-            raise ValueError("y must have one value per row of x")
+        loss_out = loss_out if local is None else local
+        if not isinstance(loss_out, (bool, np.bool_)):
+            raise TypeError("local and loss_out must be boolean when supplied")
+        if not isinstance(progress_bar, (bool, np.bool_)):
+            raise TypeError("progress_bar must be a boolean")
+        if backend not in ("auto", "cpp", "numba"):
+            raise ValueError("backend must be one of 'auto', 'cpp', or 'numba'")
+        x, y, feature_names = self._prepare_data(x, y)
 
         if nsample is not None:
             if isinstance(nsample, bool) or not isinstance(nsample, Integral):
@@ -477,7 +552,7 @@ class gazer:
             if not 2 <= nsample < len(x):
                 raise ValueError("nsample must select at least two rows and fewer than all rows")
         elif nfrac is not None:
-            if not 0 < nfrac < 1:
+            if not isinstance(nfrac, Real) or not 0 < nfrac < 1:
                 raise ValueError("nfrac must be strictly between 0 and 1")
             nsample = int(len(x) * nfrac)
             if nsample < 2:
@@ -485,7 +560,7 @@ class gazer:
 
         if nsample is not None:
             sample_ind = np.random.RandomState(random_state).choice(len(x), nsample, replace=False)
-            x = x.iloc[sample_ind] if hasattr(x, "iloc") else x[sample_ind]
+            x = x[sample_ind]
             y = y[sample_ind]
 
         ncore = _resolve_ncore(ncore, len(x))
@@ -495,7 +570,8 @@ class gazer:
             and self.catboost_is_symmetric
             and not loss_out
         ):
-            return fast_catboost_qshap_r2(self, x, y, compute_sd=False)
+            rsq = fast_catboost_qshap_r2(self, x, y, compute_sd=False)
+            return qshap_result(rsq, feature_names)
 
         _, sst = _response_mean_sst(y)
         if ncore==1:
@@ -525,9 +601,8 @@ class gazer:
         rsq = np.sum(local_rsq, axis=0)
 
         if loss_out:
-            return SimpleNamespace(rsq=rsq, loss=loss, local_rsq=local_rsq)
-        else:
-            return rsq
+            return qshap_result(rsq, feature_names, loss=loss, local_rsq=local_rsq)
+        return qshap_result(rsq, feature_names)
         
 
     @staticmethod
@@ -536,8 +611,8 @@ class gazer:
 
         Parameters
         ----------
-        rsq_res : numpy.ndarray of shape (n_features,)
-            Global contribution vector, not a local-output namespace.
+        rsq_res : qshap_result or numpy.ndarray of shape (n_features,)
+            Result object or global contribution vector.
 
         Returns
         -------

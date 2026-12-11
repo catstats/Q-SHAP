@@ -1,6 +1,9 @@
 include README.md
 include figs/boston_housing.png
 include figs/xgboost_diabetes_rsq.png
+include figs/qshap-logo*.png
+include figs/california-rsq*.png
+recursive-include tests/fixtures *.json *.tsv
 recursive-include qshap *.h
 recursive-include docs *.rst *.py *.md
 prune docs/_build

@@ -1,6 +1,6 @@
 import numpy as _np
 
-__version__ = "3.0.0"
+__version__ = "3.1.0"
 
 
 def _numpy_major_minor(version):
@@ -19,6 +19,7 @@ if _numpy_major_minor(_np.__version__) >= (2, 6):
 
 
 from qshap.main import gazer
+from qshap.result import qshap_result
 
 
 def __getattr__(name):
@@ -28,4 +29,4 @@ def __getattr__(name):
     raise AttributeError(f"module 'qshap' has no attribute {name!r}")
 
 
-__all__ = ["gazer", "vis"]
+__all__ = ["gazer", "qshap_result", "vis"]

@@ -1,12 +1,13 @@
 Installation and supported environments
 =======================================
 
-qshap 3.0.0 supports Python >=3.9,<3.16 and NumPy <2.6. Python 3.15 requires
-Numba >=0.68; validation used NumPy 2.5.4. Exact interpreter versions and
-backend coverage are recorded in ``docs/PYTHON_COMPATIBILITY.md``.
+qshap 3.1.0 supports Python >=3.9,<3.16 and NumPy <2.6. Python 3.15 requires
+Numba >=0.68. Earlier compatibility runs are recorded in
+``docs/PYTHON_COMPATIBILITY.md``. The 3.1.0 replication README records the
+environment used for the revised case study.
 
-Install from PyPI (recommended)
--------------------------------
+Install from PyPI
+-----------------
 
 .. code-block:: sh
 
@@ -27,7 +28,7 @@ Alternatively, from the directory containing the source archive:
 
 .. code-block:: sh
 
-   python -m pip install "./qshap-3.0.0.tar.gz[xgboost,lightgbm]"
+   python -m pip install "./qshap-3.1.0.tar.gz[xgboost,lightgbm]"
 
 A compatible wheel avoids local compilation. A source installation requires
 a C++17 compiler and the headers for that exact Python interpreter.

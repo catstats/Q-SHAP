@@ -9,7 +9,7 @@ corresponding optional regression model libraries.
 
    import numpy as np
    from sklearn.ensemble import GradientBoostingRegressor
-   from qshap import gazer, vis
+   from qshap import gazer
 
    rng = np.random.default_rng(42)
    x = rng.normal(size=(100, 3))
@@ -18,12 +18,14 @@ corresponding optional regression model libraries.
    explainer = gazer(model)
    result = explainer.rsq(x, y, local=True)
    np.testing.assert_allclose(result.local_rsq.sum(axis=0), result.rsq)
-   summary = result.rsq
+   print(result)
+   print(result.summary())
    first_tree = explainer.get_tree(0)
-   figure = vis.heatmap(result, n_show=20, show=False)
+   figure = result.plot(kind="heatmap", n_show=20, show=False)
    figure.savefig("local_contributions.pdf")
 
-The result contains the global vector ``rsq`` and matrices ``loss`` and
+Each call returns a :py:class:`qshap.qshap_result` with names and the
+global vector ``rsq``. With ``local=True``, it also contains matrices ``loss`` and
 ``local_rsq``. The latter equals ``-loss / sum((y - mean(y)) ** 2)``;
 its columns sum to global contributions. Negative contributions are valid.
 

@@ -18,7 +18,8 @@ Prepare the data and model
 Understand the three returned quantities
 ----------------------------------------
 
-With ``local=True``, :py:meth:`qshap.gazer.rsq` returns a namespace with:
+With ``local=True``, the :py:class:`qshap.qshap_result` returned by
+:py:meth:`qshap.gazer.rsq` contains:
 
 * ``rsq``: the global contribution vector, with one value per feature.
 * ``loss``: an observation-by-feature matrix of raw loss contributions.

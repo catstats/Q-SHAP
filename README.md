@@ -57,7 +57,7 @@ python -m pip install "qshap[catboost]"
 python -m pip install "qshap[all]"
 ```
 
-qshap 3.0.0 supports Python 3.9-3.15 with `numpy<2.6`. Python 3.15 requires
+qshap 3.1.0 supports Python 3.9-3.15 with `numpy<2.6`. Python 3.15 requires
 Numba >=0.68. See the [compatibility record](https://github.com/catstats/Q-SHAP/blob/master/docs/PYTHON_COMPATIBILITY.md)
 for the tested environments and backend coverage.
 
@@ -85,7 +85,7 @@ python -m pip install ".[xgboost,lightgbm]"
 Or, from the directory containing the source archive:
 
 ```sh
-python -m pip install "./qshap-3.0.0.tar.gz[xgboost,lightgbm]"
+python -m pip install "./qshap-3.1.0.tar.gz[xgboost,lightgbm]"
 ```
 
 A local source installation requires a C++17 compiler and matching Python
@@ -102,11 +102,15 @@ debugging, pass `backend="numba"` to `gazer.loss()` or `gazer.rsq()`.
 Given a fitted XGBoost regressor `model`, its feature matrix `X`, and observed outcomes `y`, compute and plot the feature contributions.
 
 ```python
-from qshap import gazer, vis
+from qshap import gazer
 
 contributions = gazer(model).rsq(X, y)
-vis.rsq(contributions)
+print(contributions.summary())
+contributions.plot()
 ```
+
+`rsq()` returns a `qshap_result` with feature names for both global and local
+analyses. Use `result.rsq` to access the underlying NumPy vector.
 
 <details>
 <summary>Run the full Boston housing example</summary>
@@ -134,7 +138,7 @@ model = xgb.XGBRegressor(
     n_estimators=50,
     random_state=42,
     learning_rate=0.1,
-).fit(x, y)
+).fit(X_df, y)
 
 # ---- Obtain feature-specific R^2 using qshap ----
 g = gazer(model)
@@ -145,6 +149,8 @@ print(tree)
 
 # Request the global and observation-level decompositions
 local_result = g.rsq(x, y, local=True)
+print(local_result)
+print(local_result.summary())
 phi_rsq = local_result.rsq
 local_loss = local_result.loss
 local_rsq = local_result.local_rsq

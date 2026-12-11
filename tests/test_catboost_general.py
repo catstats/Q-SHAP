@@ -1,4 +1,7 @@
+import pickle
+
 import numpy as np
+import pandas as pd
 import pytest
 
 cb = pytest.importorskip("catboost")
@@ -34,6 +37,46 @@ def _parsed_predict(explainer, X):
     for tree in explainer.catboost_res:
         prediction += tree.value[route_tree_leaf_nodes(X, tree)]
     return prediction
+
+
+@pytest.mark.parametrize("legacy_pickle", [False, True])
+@pytest.mark.parametrize(
+    "training_names",
+    [("signal", "noise"), ("0", "1"), ("signal", ""), None],
+    ids=["named", "explicit-digit-names", "partially-named", "unnamed"],
+)
+def test_catboost_validates_dataframe_order_when_training_columns_are_named(
+    training_names, legacy_pickle
+):
+    rng = np.random.default_rng(17)
+    X = rng.normal(size=(24, 2))
+    y = 3 * X[:, 0] + X[:, 1]
+    training_data = X if training_names is None else pd.DataFrame(X, columns=training_names)
+    explainer = gazer(_fit_catboost("SymmetricTree", training_data, y))
+    if legacy_pickle:
+        del explainer._catboost_training_names
+        explainer = pickle.loads(pickle.dumps(explainer))
+
+    has_schema = training_names is not None and all(training_names)
+    evaluation_names = training_names if has_schema else ("first", "second")
+    evaluation_data = pd.DataFrame(X, columns=evaluation_names)
+    array_result = explainer.rsq(X, y, progress_bar=False)
+    frame_result = explainer.rsq(evaluation_data, y, progress_bar=False)
+    assert frame_result.feature_names == evaluation_names
+    np.testing.assert_allclose(frame_result.rsq, array_result.rsq)
+
+    if has_schema:
+        reversed_data = evaluation_data.iloc[:, ::-1]
+        for local in (False, True):
+            with pytest.raises(ValueError, match="feature_names mismatch"):
+                explainer.rsq(reversed_data, y, local=local, progress_bar=False)
+        with pytest.raises(ValueError, match="feature_names mismatch"):
+            explainer.loss(reversed_data, y, progress_bar=False)
+    else:
+        np.testing.assert_allclose(
+            explainer.loss(evaluation_data, y, progress_bar=False),
+            explainer.loss(X, y, progress_bar=False),
+        )
 
 
 @pytest.mark.parametrize(
